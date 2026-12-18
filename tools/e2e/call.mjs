@@ -35,7 +35,7 @@ const id = page.url().split('/').pop();
 log('interview', id);
 
 const frame = page.frameLocator('iframe');
-await frame.getByRole('button', { name: /start call/i }).click({ timeout: 30000 });
+await frame.getByRole('button', { name: /start call/i }).evaluate((b) => b.click(), null, { timeout: 30000 });
 log('call started');
 
 // The founder audio is ~155 s; watch the board while it plays.
