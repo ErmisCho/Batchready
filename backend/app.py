@@ -72,7 +72,8 @@ async def grok_json(system: str, user: str, model: str = MODEL) -> dict:
 LIVE_PROMPT = f"""You are a Y Combinator partner silently scoring a 10-minute interview from its transcript so far.
 Return JSON: {{"idea": one-sentence restatement of what the startup does (or null if not said yet),
 "scores": {{criterion: {{"score": 1-5 or null if no evidence yet, "evidence": exact short quote from the founder or null, "note": max 12 words}}}} for criteria {CRITERIA},
-"similar": up to 5 of the CANDIDATES that are genuinely closest to the idea, as [{{"name": exact candidate name, "why": max 15 words}}]}}.
+"similar": up to 5 of the CANDIDATES that are genuinely closest to the idea, as [{{"name": exact candidate name, "why": max 15 words}}],
+"tasks": NEW requests in the conversation for something to be looked up, researched, checked or found (by the founder asking, or the partner offering), not already in DELEGATED, as [{{"title": max 6 words, "query": a precise web research question including the startup context}}], else []}}.
 Score harshly like YC: vague answers score low. Only quote words the founder actually said. Never use em dashes."""
 
 REPORT_PROMPT = f"""You are a Y Combinator partner writing the post-interview verdict for the founder.
@@ -96,6 +97,7 @@ class Iv(BaseModel):
     scores: dict = {}
     report: dict | None = None  # report["quality"]: "quick" first, then "final"
     seen: list[str] = []  # partner's notes on what the camera showed
+    tasks: list[dict] = []  # background research delegated during the call
     error: str | None = None
     busy_frame: bool = False
 
@@ -112,7 +114,7 @@ async def publish(iv: Iv):
 
 def _transcript_text(iv: Iv) -> str:
     lines = [f"{'FOUNDER' if m['role'] == 'end_user' else 'PARTNER'}: {m['text']}" for m in iv.transcript if m["role"] in ("agent", "end_user")]
-    return "\n".join(lines + [f"SHOWN ON CAMERA: {n}" for n in iv.seen])
+    return "\n".join(lines + [f"SHOWN ON CAMERA: {n}" for n in iv.seen] + [f"RESEARCH ({t['title']}): {t['result']}" for t in iv.tasks if t["status"] == "done"])
 
 
 def _candidates(iv: Iv) -> list[dict]:
@@ -129,10 +131,33 @@ async def analyze(iv: Iv):
     if not any(m["role"] == "end_user" for m in iv.transcript):
         return
     cands = _candidates(iv)
-    out = await grok_json(LIVE_PROMPT, f"TRANSCRIPT:\n{_transcript_text(iv)}\n\nCANDIDATES:\n{json.dumps([{k: c[k] for k in ('name', 'batch', 'one_liner')} for c in cands])}")
+    out = await grok_json(LIVE_PROMPT, f"DELEGATED: {[t['title'] for t in iv.tasks]}\n\nTRANSCRIPT:\n{_transcript_text(iv)}\n\nCANDIDATES:\n{json.dumps([{k: c[k] for k in ('name', 'batch', 'one_liner')} for c in cands])}")
     iv.idea = out.get("idea") or iv.idea
     iv.scores = out.get("scores") or iv.scores
     iv.similar = _pick(cands, out.get("similar")) or iv.similar
+    known = {t["title"].lower() for t in iv.tasks}
+    for t in (out.get("tasks") or [])[:3]:
+        if t.get("title") and t.get("query") and t["title"].lower() not in known:
+            task = {"id": uuid.uuid4().hex[:6], "title": t["title"], "query": t["query"], "status": "running", "result": None, "sources": []}
+            iv.tasks.append(task)
+            asyncio.create_task(run_task(iv, task))
+    await publish(iv)
+
+
+async def run_task(iv: Iv, task: dict):
+    """Background research delegated during the call: Grok with live web search."""
+    try:
+        async with httpx.AsyncClient(timeout=120) as c:
+            r = await c.post("https://api.x.ai/v1/responses", headers={"Authorization": f"Bearer {XAI_KEY}"}, json={
+                "model": MODEL, "tools": [{"type": "web_search"}],
+                "input": f"Startup: {iv.idea or 'see question'}.\nResearch task: {task['query']}\nAnswer for the founder in at most 100 words as 3 to 5 short bullet points with concrete names and numbers. Never use em dashes."})
+            r.raise_for_status()
+        parts = [c for o in r.json().get("output", []) if o.get("type") == "message" for c in o.get("content", [])]
+        task["result"] = "\n".join(c.get("text", "") for c in parts).strip() or "No result."
+        task["sources"] = list(dict.fromkeys(a["url"] for c in parts for a in c.get("annotations", []) if a.get("url")))[:5]
+        task["status"] = "done"
+    except Exception as e:
+        task["status"], task["result"] = "failed", f"Research failed: {e}"
     await publish(iv)
 
 
@@ -284,7 +309,9 @@ async def say(iv_id: str, body: Say):
 PARTNER_PROMPT = """You are a Y Combinator partner in a 10-minute interview. Read the transcript and reply with JSON {"text": your next turn}.
 Rules: under 25 words, one question at a time, push on vague answers ("give me a number", "who exactly?").
 After the founder's first answer, restate the idea in one sentence and ask "Is that right?".
-Cover user, insight, market size, progress, team, hardest problem. Never give advice or a verdict. Never use em dashes."""
+Cover user, insight, market size, progress, team, hardest problem. Never give advice or a verdict. Never use em dashes.
+If the founder asks you to look something up, say the team is on it and it will appear on their board, then continue.
+If a RESEARCH line appeared since your last turn, mention its key finding in one short sentence before your next question."""
 
 
 async def partner_reply(iv: Iv):

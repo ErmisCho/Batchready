@@ -1,0 +1,4 @@
+node_modules/
+out/
+pitch_raw.wav
+*.y4m

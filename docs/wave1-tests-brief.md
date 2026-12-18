@@ -1,0 +1,5 @@
+# Brief: backend tests (do not modify backend/app.py)
+
+Create `backend/test_app.py` (pytest) that imports `app` from backend/ (run as `cd backend && uv run pytest -q --tb=line`, with env UV_PROJECT_ENVIRONMENT pointing at the repo's .venv). Add pytest as a dev dependency with `uv add --dev pytest`.
+No network calls: monkeypatch `app.grok_json` with an async fake. Use FastAPI `TestClient`.
+Cover: (1) `search()` returns at most k results with name/batch/one_liner and puts a delivery-note/construction query's results ahead of unrelated ones; (2) `_pick()` keeps only names present in candidates, case-insensitive, max 5; (3) manual interview flow via TestClient: POST /api/interviews {"manual":true} gives a greeting line from the partner; POST /say as end_user appends the line, triggers analyze + partner reply (fake grok returns idea/scores/similar and a partner text); (4) POST /end leads to status "done" with report.quality "final" (use the fake; poll GET until done, max 5 s); (5) /frame rejects a non-image data URL (returns skipped). Keep it under 150 lines. Never use em dashes. Finish with a 3-line summary including the pytest result line.

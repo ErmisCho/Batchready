@@ -10,3 +10,4 @@ server.log
 grok-frontend.log
 grok-frontend2.log
 ngrok.log
+grok-*.log
