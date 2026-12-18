@@ -1,10 +1,10 @@
 ---
 id: TASK-8
 title: Final report page
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-18 12:38'
-updated_date: '2026-12-18 12:54'
+updated_date: '2026-12-18 13:02'
 labels: []
 dependencies: []
 priority: high
@@ -19,6 +19,6 @@ Shareable result after the call.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Shows scores with evidence, top 3 improvements, sharper one-liner, similar companies
-- [ ] #2 Has a link that opens the report
+- [x] #1 Shows scores with evidence, top 3 improvements, sharper one-liner, similar companies
+- [x] #2 Has a link that opens the report
 <!-- AC:END -->

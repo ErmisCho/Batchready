@@ -1,10 +1,10 @@
 ---
 id: TASK-6
 title: Live board page
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-18 12:38'
-updated_date: '2026-12-18 12:54'
+updated_date: '2026-12-18 13:02'
 labels: []
 dependencies: []
 priority: high
@@ -19,5 +19,5 @@ React page beside the call.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Similar companies and scores update during the call without reload
+- [x] #1 Similar companies and scores update during the call without reload
 <!-- AC:END -->

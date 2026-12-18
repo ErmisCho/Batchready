@@ -41,8 +41,11 @@ def spec(channel_id: str) -> dict:
         "name": "Batchready Partner",
         "blocks": {
             "start": {"kind": "trigger.video", "channelId": channel_id, "next": "interview"},
-            "interview": {"kind": "conversation.agent", "name": "YC partner", "instructions": INSTRUCTIONS, "next": "bye"},
-            "bye": {"kind": "conclusion.end"},
+            "interview": {"kind": "conversation.agent", "name": "YC partner", "instructions": INSTRUCTIONS, "next": "bye",
+                          "voice": os.getenv("MAZED_VOICE", "vc_3uvonlsgisv7"), "liveModel": os.getenv("MAZED_LIVE_MODEL", "percept-1"),
+                          "reasoningModel": os.getenv("MAZED_REASONING_MODEL", "none"),
+                          "firstSpeaker": "agent"},
+            "bye": {"kind": "conclusion.end", "endMode": "agent"},
         },
     }
 
@@ -54,7 +57,7 @@ def main():
             print(b["kind"], [(f["key"], f["type"], f.get("required")) for f in b["fields"]])
     channels = API.get("/channels").json().get("data", [])
     print("channels:", [(c.get("id"), c.get("kind") or c.get("type"), c.get("name")) for c in channels])
-    video = [c for c in channels if "video" in json.dumps(c).lower()]
+    video = [c for c in channels if c.get("type") != "phone"]
     if not video:
         sys.exit("No video channel in this workspace: create one in the Mazed dashboard first.")
     doc = spec(video[0]["id"])
