@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import type { FormEvent } from 'react';
 import './App.css';
 import type { Interview, Score, Company } from './types';
@@ -15,6 +15,11 @@ function App() {
   const [meetingUrl, setMeetingUrl] = useState('');
   const eventSourceRef = useRef<EventSource | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const frameIntervalRef = useRef<number | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [seenList, setSeenList] = useState<string[]>([]);
 
   useEffect(() => {
     const handleHashChange = () => setHash(window.location.hash || '#/');
@@ -35,6 +40,10 @@ function App() {
       if (!res.ok) throw new Error('Failed to fetch');
       const data: Interview = await res.json();
       setInterview(data);
+      if (data.seen) setSeenList(data.seen);
+      if (data.report && (liveId || reportId)) {
+        window.location.hash = `/report/${id}`;
+      }
       if ((data.status === 'done' || data.status === 'failed') && liveId) {
         window.location.hash = `/report/${id}`;
       }
@@ -66,7 +75,6 @@ function App() {
       const data: Interview = await res.json();
       setInterview(data);
       window.location.hash = `/live/${data.id}`;
-      setupEventSource(data.id);
     } catch (e) {
       setError('Failed to start interview');
     } finally {
@@ -74,7 +82,7 @@ function App() {
     }
   };
 
-  const setupEventSource = (id: string) => {
+  const setupEventSource = (id: string, isReport = false) => {
     if (eventSourceRef.current) eventSourceRef.current.close();
     const es = new EventSource(`${API_BASE}/interviews/${id}/events`);
     eventSourceRef.current = es;
@@ -82,6 +90,10 @@ function App() {
       try {
         const data: Interview = JSON.parse(e.data);
         setInterview(data);
+        if (data.seen) setSeenList(data.seen);
+        if (data.report && (liveId || reportId || isReport)) {
+          window.location.hash = `/report/${data.id}`;
+        }
         if (data.status === 'done' || data.status === 'failed') {
           es.close();
           window.location.hash = `/report/${data.id}`;
@@ -126,22 +138,76 @@ function App() {
     }
   };
 
-  useEffect(() => {
-    if (liveId && !interview) {
-      fetchInterview(liveId).then(data => {
-        if (data && (data.status === 'live' || data.status === 'scoring')) {
-          setupEventSource(liveId);
-        }
+  const captureAndSendFrame = useCallback(async (id: string, isManualButton = false) => {
+    if (!videoRef.current || !streamRef.current) return;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const maxWidth = 640;
+    let { videoWidth: w, videoHeight: h } = videoRef.current;
+    if (w > maxWidth) {
+      h = Math.round((h * maxWidth) / w);
+      w = maxWidth;
+    }
+    canvas.width = w;
+    canvas.height = h;
+    ctx.drawImage(videoRef.current, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+    try {
+      await fetch(`${API_BASE}/interviews/${id}/frame`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl }),
       });
-    }
-    if (reportId && !interview) {
-      fetchInterview(reportId);
-    }
-    return () => {
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close();
-        eventSourceRef.current = null;
+      if (isManualButton) {
+        // optimistic update
+        setSeenList(prev => ['Just showed a frame (partner will note it)', ...prev]);
       }
+    } catch (_) {}
+  }, []);
+
+  const startCamera = async (id: string) => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+      setCameraActive(true);
+      frameIntervalRef.current = setInterval(() => {
+        captureAndSendFrame(id);
+      }, 12000);
+    } catch (_) {
+      setCameraActive(false); // hide on failure
+    }
+  };
+
+  const stopCamera = () => {
+    if (frameIntervalRef.current) {
+      clearInterval(frameIntervalRef.current);
+      frameIntervalRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  };
+
+  // One live connection per page: the server sends the current state first, then every change.
+  useEffect(() => {
+    const id = liveId || reportId;
+    if (!id) return;
+    setupEventSource(id, !!reportId);
+    if (liveId) startCamera(liveId);
+    return () => {
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
+      if (liveId) stopCamera();
     };
   }, [liveId, reportId]);
 
@@ -213,51 +279,75 @@ function App() {
     );
   }
 
-  if (reportId && interview?.report) {
+  if (reportId && interview) {
     const r = interview.report;
-    const verdictClass = r.verdict === 'likely invite' ? 'likely' : r.verdict === 'borderline' ? 'borderline' : 'not-yet';
+    const isQuick = r?.quality === 'quick';
+    const verdictClass = r && (r.verdict === 'likely invite' ? 'likely' : r.verdict === 'borderline' ? 'borderline' : 'not-yet');
     return (
       <div className="app report-container">
         <div>
-          <div className={`verdict-badge ${verdictClass}`}>{r.verdict.toUpperCase()}</div>
-          <h1>{r.headline}</h1>
-          <p style={{ fontSize: '1.35rem', color: 'var(--text-muted)', marginTop: '1rem' }}>{r.one_liner}</p>
+          {r && <div className={`verdict-badge ${verdictClass}`}>{r.verdict.toUpperCase()}</div>}
+          {isQuick && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: '1rem' }}>
+              <span>Quick verdict. The full partner review is coming...</span>
+              <span style={{ animation: 'spin 1s linear infinite' }}>⟳</span>
+            </div>
+          )}
+          {r && <h1>{r.headline}</h1>}
+          {r && <p style={{ fontSize: '1.35rem', color: 'var(--text-muted)', marginTop: '1rem' }}>{r.one_liner}</p>}
         </div>
 
         <div>
           <h2>Scores</h2>
           <div className="score-grid">
-            {Object.entries(r.scores).map(([k, v]) => renderScore(k, v))}
+            {r && Object.entries(r.scores).map(([k, v]) => renderScore(k, v))}
           </div>
         </div>
 
-        <div>
-          <h2>Key improvements</h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-            {r.improvements.map((imp, i) => (
-              <div key={i} className="improvement">
-                <div style={{ fontWeight: 600 }}>{imp.title}</div>
-                <div style={{ marginTop: '0.5rem' }}>{imp.detail}</div>
-                {imp.inspired_by && (
-                  <div style={{ marginTop: '1rem' }}>
-                    Inspired by <a href="#" onClick={(e) => { e.preventDefault(); window.location.hash = `/report/${reportId}`; }}>{imp.inspired_by}</a>
-                  </div>
-                )}
-              </div>
-            ))}
+        {r && (
+          <div>
+            <h2>Key improvements</h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              {r.improvements.map((imp, i) => (
+                <div key={i} className="improvement">
+                  <div style={{ fontWeight: 600 }}>{imp.title}</div>
+                  <div style={{ marginTop: '0.5rem' }}>{imp.detail}</div>
+                  {imp.inspired_by && (
+                    <div style={{ marginTop: '1rem' }}>
+                      Inspired by <a href="#" onClick={(e) => { e.preventDefault(); window.location.hash = `/report/${reportId}`; }}>{imp.inspired_by}</a>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
-        <div>
-          <h2>The question a partner would still ask</h2>
-          <p style={{ fontSize: '1.25rem', fontStyle: 'italic', color: 'var(--text-muted)' }}>{r.next_question}</p>
-        </div>
+        {r && (
+          <div>
+            <h2>The question a partner would still ask</h2>
+            <p style={{ fontSize: '1.25rem', fontStyle: 'italic', color: 'var(--text-muted)' }}>{r.next_question}</p>
+          </div>
+        )}
 
-        {interview.similar.length > 0 && (
+        {r && interview.similar.length > 0 && (
           <div>
             <h2>Similar funded YC companies</h2>
             <div className="company-grid">
               {interview.similar.map(renderCompany)}
+            </div>
+          </div>
+        )}
+
+        {interview.seen && interview.seen.length > 0 && (
+          <div>
+            <h2>What you showed</h2>
+            <div style={{ background: 'var(--card)', borderRadius: '12px', padding: '1.5rem', border: '1px solid var(--border)' }}>
+              <ul style={{ margin: 0, paddingLeft: '1.25rem' }}>
+                {interview.seen.slice().reverse().map((note, i) => (
+                  <li key={i} style={{ marginBottom: '0.75rem', color: 'var(--text-muted)' }}>{note}</li>
+                ))}
+              </ul>
             </div>
           </div>
         )}
@@ -291,10 +381,10 @@ function App() {
 
         <div className="live-container">
           <div className="call-panel">
-            <div className="call-frame">
+            <div className="call-frame" style={{ position: 'relative' }}>
               {interview.join_url ? (
                 <>
-                  <iframe src={interview.join_url} allow="camera; microphone; autoplay; display-capture" />
+                  <iframe src={interview.join_url} allow="camera; microphone; autoplay; display-capture" style={{ width: '100%', height: '100%', border: 'none' }} />
                   <a href={interview.join_url} target="_blank" style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'rgba(0,0,0,0.7)', color: 'white', padding: '0.5rem 1rem', borderRadius: '6px', fontSize: '0.9rem' }}>
                     Open in new tab
                   </a>
@@ -304,6 +394,14 @@ function App() {
                   <div style={{ fontSize: '4rem' }}>💬</div>
                   <div>Manual practice mode</div>
                   <div style={{ maxWidth: '300px' }}>Type what the founder would say. The AI partner will respond live.</div>
+                </div>
+              )}
+              {(
+                <div style={{ display: cameraActive ? 'block' : 'none', position: 'absolute', bottom: '1rem', left: '1rem', background: 'rgba(0,0,0,0.8)', padding: '0.5rem', borderRadius: '8px', border: '2px solid var(--yc-orange)' }}>
+                  <video ref={videoRef} style={{ width: '160px', borderRadius: '4px', display: 'block' }} muted playsInline />
+                  <button onClick={() => captureAndSendFrame(liveId!, true)} style={{ marginTop: '0.5rem', width: '100%', padding: '0.25rem', background: 'var(--yc-orange)', color: 'white', border: 'none', borderRadius: '4px', fontSize: '0.8rem' }}>
+                    Show this to partner
+                  </button>
                 </div>
               )}
             </div>
@@ -363,6 +461,19 @@ function App() {
                 <h3>Funded YC companies like yours</h3>
                 <div className="company-grid" style={{ marginTop: '1rem' }}>
                   {interview.similar.map(renderCompany)}
+                </div>
+              </div>
+            )}
+
+            {(interview.seen && interview.seen.length > 0) || seenList.length > 0 && (
+              <div className="seen-panel">
+                <h3>What the partner saw</h3>
+                <div style={{ background: 'var(--card)', borderRadius: '8px', padding: '1rem', fontSize: '0.9rem', maxHeight: '200px', overflowY: 'auto' }}>
+                  {(seenList.length > 0 ? seenList : interview.seen || []).slice(0, 6).map((note, i) => (
+                    <div key={i} style={{ padding: '0.5rem 0', borderBottom: i < 5 ? '1px solid var(--border)' : 'none', color: 'var(--text-muted)' }}>
+                      {note}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

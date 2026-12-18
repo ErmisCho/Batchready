@@ -8,3 +8,4 @@ data/*.json
 server.log
 .grok/
 grok-frontend.log
+grok-frontend2.log

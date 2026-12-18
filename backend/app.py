@@ -221,6 +221,8 @@ async def start(body: StartBody):
         s = r.json()
         iv.session_id, iv.join_url = s["id"], s.get("join_url")
         asyncio.create_task(poll_mazed(iv))
+    else:
+        iv.transcript.append({"role": "agent", "text": "Hi, I'm your partner for today. You have ten minutes. What are you working on?"})
     IVS[iv.id] = iv
     return iv
 
@@ -272,8 +274,24 @@ async def say(iv_id: str, body: Say):
     iv.status = "live"
     await publish(iv)
     if body.role == "end_user":
-        await analyze(iv)
+        tasks = [analyze(iv)]
+        if not iv.session_id:  # typed mode: Grok plays the partner and asks the next question
+            tasks.append(partner_reply(iv))
+        await asyncio.gather(*tasks)
     return iv
+
+
+PARTNER_PROMPT = """You are a Y Combinator partner in a 10-minute interview. Read the transcript and reply with JSON {"text": your next turn}.
+Rules: under 25 words, one question at a time, push on vague answers ("give me a number", "who exactly?").
+After the founder's first answer, restate the idea in one sentence and ask "Is that right?".
+Cover user, insight, market size, progress, team, hardest problem. Never give advice or a verdict. Never use em dashes."""
+
+
+async def partner_reply(iv: Iv):
+    out = await grok_json(PARTNER_PROMPT, _transcript_text(iv))
+    if out.get("text"):
+        iv.transcript.append({"role": "agent", "text": out["text"]})
+        await publish(iv)
 
 
 class Frame(BaseModel):

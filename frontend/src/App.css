@@ -214,3 +214,13 @@
   padding: 4rem;
   color: var(--text-muted);
 }
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.seen-panel h3 {
+  margin-bottom: 0.75rem;
+  color: var(--text);
+}

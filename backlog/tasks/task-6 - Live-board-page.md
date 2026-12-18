@@ -1,9 +1,10 @@
 ---
 id: TASK-6
 title: Live board page
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-18 12:38'
+updated_date: '2026-12-18 12:54'
 labels: []
 dependencies: []
 priority: high

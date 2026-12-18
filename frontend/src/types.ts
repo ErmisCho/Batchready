@@ -26,6 +26,7 @@ export type Report = {
   improvements: { title: string; detail: string; inspired_by: string | null }[];
   one_liner: string;
   next_question: string;
+  quality?: 'quick' | 'final';
 };
 
 export type Interview = {
@@ -39,4 +40,5 @@ export type Interview = {
   scores: Record<'clarity' | 'problem' | 'insight' | 'market' | 'progress' | 'team', Score>;
   report: Report | null;
   error: string | null;
+  seen?: string[];
 };

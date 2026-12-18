@@ -1,9 +1,10 @@
 ---
 id: TASK-1
 title: 'Setup: repo, FastAPI backend, React frontend, ngrok'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-18 12:38'
+updated_date: '2026-12-18 12:54'
 labels: []
 dependencies: []
 priority: high
@@ -21,3 +22,9 @@ Skeleton for Batchready, a mock accelerator-interview video agent.
 - [ ] #1 GET /healthz answers 200 through the public ngrok URL
 - [ ] #2 Secrets load from .env, which git ignores
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+ngrok not needed: backend polls Mazed for the transcript. Backend runs on 127.0.0.1:8765.
+<!-- SECTION:NOTES:END -->
