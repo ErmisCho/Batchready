@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { FormEvent } from 'react';
 import './App.css';
 import AgentsBar from './AgentsBar';
+import PhoneQR from './PhoneQR';
 import type { Interview, Score, Company, Task, HistoryItem } from './types';
 
 const API_BASE = '/api';
@@ -290,7 +291,7 @@ function App() {
         await videoRef.current.play();
       }
       setCameraActive(true);
-      frameIntervalRef.current = setInterval(() => {
+      frameIntervalRef.current = window.setInterval(() => {
         captureAndSendFrame(id);
       }, 12000);
     } catch (_) {
@@ -715,6 +716,7 @@ function App() {
                   <a href={interview.join_url} target="_blank" style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'rgba(0,0,0,0.7)', color: 'white', padding: '0.5rem 1rem', borderRadius: '6px', fontSize: '0.9rem', zIndex: 10 }}>
                     Open in new tab
                   </a>
+                  <PhoneQR url={interview.join_url} />
                 </>
               ) : (
                 <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', flexDirection: 'column', gap: '1rem', padding: '2rem', textAlign: 'center' }}>
