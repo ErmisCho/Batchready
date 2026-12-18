@@ -94,8 +94,10 @@ class Iv(BaseModel):
     idea: str | None = None
     similar: list[dict] = []
     scores: dict = {}
-    report: dict | None = None
+    report: dict | None = None  # report["quality"]: "quick" first, then "final"
+    seen: list[str] = []  # partner's notes on what the camera showed
     error: str | None = None
+    busy_frame: bool = False
 
 
 IVS: dict[str, Iv] = {}
@@ -109,7 +111,8 @@ async def publish(iv: Iv):
 
 
 def _transcript_text(iv: Iv) -> str:
-    return "\n".join(f"{'FOUNDER' if m['role'] == 'end_user' else 'PARTNER'}: {m['text']}" for m in iv.transcript if m["role"] in ("agent", "end_user"))
+    lines = [f"{'FOUNDER' if m['role'] == 'end_user' else 'PARTNER'}: {m['text']}" for m in iv.transcript if m["role"] in ("agent", "end_user")]
+    return "\n".join(lines + [f"SHOWN ON CAMERA: {n}" for n in iv.seen])
 
 
 def _candidates(iv: Iv) -> list[dict]:
@@ -138,8 +141,21 @@ async def finish(iv: Iv):
     await publish(iv)
     try:
         await analyze(iv)
-        iv.report = await grok_json(REPORT_PROMPT, f"TRANSCRIPT:\n{_transcript_text(iv)}\n\nSIMILAR FUNDED COMPANIES:\n{json.dumps(iv.similar)}", REPORT_MODEL)
-        iv.status = "done"
+        prompt = f"TRANSCRIPT:\n{_transcript_text(iv)}\n\nSIMILAR FUNDED COMPANIES:\n{json.dumps(iv.similar)}"
+
+        async def quick():  # fast verdict on screen in ~10 s, replaced by the final one
+            try:
+                r = await grok_json(REPORT_PROMPT, prompt)
+                if iv.status == "scoring":
+                    iv.report = {**r, "quality": "quick"}
+                    await publish(iv)
+            except Exception:
+                pass
+
+        q = asyncio.create_task(quick())
+        final = await grok_json(REPORT_PROMPT, prompt, REPORT_MODEL)
+        q.cancel()
+        iv.report, iv.status = {**final, "quality": "final"}, "done"
         (REPORTS / f"{iv.id}.json").write_text(iv.model_dump_json(), encoding="utf-8")
     except Exception as e:  # keep the transcript visible even if scoring fails
         iv.status, iv.error = "failed", f"report failed: {e}"
@@ -258,6 +274,38 @@ async def say(iv_id: str, body: Say):
     if body.role == "end_user":
         await analyze(iv)
     return iv
+
+
+class Frame(BaseModel):
+    image: str  # data URL (image/jpeg), a camera snapshot taken by the page
+
+
+SEE_PROMPT = """You are a YC partner on a video call. This is a snapshot of the founder's camera.
+If it shows something about the startup (a slide, a product, a prototype, a screen, a sketch), return JSON
+{"note": one specific observation a partner would make about it, max 20 words}. If it only shows a person or a room,
+or the same thing as PREVIOUS, return {"note": null}. Never use em dashes."""
+
+
+@app.post("/api/interviews/{iv_id}/frame")
+async def frame(iv_id: str, body: Frame):
+    iv = _get(iv_id)
+    if iv.busy_frame or iv.status not in ("waiting", "live") or not body.image.startswith("data:image/") or len(body.image) > 3_000_000:
+        return {"note": None, "skipped": True}
+    iv.busy_frame = True
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post("https://api.x.ai/v1/chat/completions", headers={"Authorization": f"Bearer {XAI_KEY}"}, json={
+                "model": MODEL, "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": SEE_PROMPT}, {"role": "user", "content": [
+                    {"type": "text", "text": f"PREVIOUS: {iv.seen[-3:]}"}, {"type": "image_url", "image_url": {"url": body.image}}]}]})
+            r.raise_for_status()
+            note = json.loads(r.json()["choices"][0]["message"]["content"]).get("note")
+        if note:
+            iv.seen.append(note)
+            await publish(iv)
+        return {"note": note}
+    finally:
+        iv.busy_frame = False
 
 
 @app.post("/api/interviews/{iv_id}/end")

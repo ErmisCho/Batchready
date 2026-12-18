@@ -7,3 +7,4 @@ dist/
 data/*.json
 server.log
 .grok/
+grok-frontend.log

@@ -1,0 +1,42 @@
+export type Score = {
+  score: number | null;
+  evidence: string | null;
+  note: string | null;
+};
+
+export type Company = {
+  name: string;
+  batch: string;
+  one_liner: string;
+  status: string;
+  url: string;
+  logo: string;
+  why?: string;
+};
+
+export type TranscriptEntry = {
+  role: 'agent' | 'end_user' | 'tool' | 'system';
+  text: string;
+};
+
+export type Report = {
+  verdict: 'likely invite' | 'borderline' | 'not yet';
+  headline: string;
+  scores: Record<string, Score>;
+  improvements: { title: string; detail: string; inspired_by: string | null }[];
+  one_liner: string;
+  next_question: string;
+};
+
+export type Interview = {
+  id: string;
+  session_id: string | null;
+  join_url: string | null;
+  status: 'waiting' | 'live' | 'scoring' | 'done' | 'failed';
+  transcript: TranscriptEntry[];
+  idea: string | null;
+  similar: Company[];
+  scores: Record<'clarity' | 'problem' | 'insight' | 'market' | 'progress' | 'team', Score>;
+  report: Report | null;
+  error: string | null;
+};
