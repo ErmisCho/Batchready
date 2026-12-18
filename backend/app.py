@@ -299,9 +299,10 @@ class Frame(BaseModel):
 
 
 SEE_PROMPT = """You are a YC partner on a video call. This is a snapshot of the founder's camera.
-If it shows something about the startup (a slide, a product, a prototype, a screen, a sketch), return JSON
-{"note": one specific observation a partner would make about it, max 20 words}. If it only shows a person or a room,
-or the same thing as PREVIOUS, return {"note": null}. Never use em dashes."""
+Return {"note": null} unless the founder is clearly holding up or showing something about their startup:
+a slide, a document, a phone or laptop screen, a product, a prototype, a sketch. Faces, people, selfies, ceilings,
+lights, rooms and backgrounds are always null. Also null if it is the same thing as in PREVIOUS.
+Otherwise return {"note": one specific observation a partner would make about it, max 20 words}. Never use em dashes."""
 
 
 @app.post("/api/interviews/{iv_id}/frame")

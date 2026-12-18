@@ -479,7 +479,7 @@ function App() {
             )}
 
             {interview.error && <div style={{ color: '#ef4444', padding: '1rem', background: '#450a0a', borderRadius: '8px' }}>{interview.error}</div>}
-            {interview.status === 'waiting' && <div className="status-waiting">Waiting for connection...</div>}
+            {interview.status === 'waiting' && <div className="status-waiting">Click <b>Start call</b> in the video window, then pitch. Scores appear after your first answer.</div>}
           </div>
         </div>
         <footer>Not affiliated with Y Combinator.</footer>
