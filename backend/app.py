@@ -1,6 +1,7 @@
 """Batchready backend: mock YC interview over a Mazed video call, scored by Grok."""
 import asyncio
 import json
+import logging
 import math
 import os
 import re
@@ -28,6 +29,9 @@ REPORT_MODEL = os.getenv("GROK_REPORT_MODEL", "grok-4.7")
 MAZED = "https://api.mazed.ai/v1"
 REPORTS = ROOT / "data" / "reports"
 REPORTS.mkdir(parents=True, exist_ok=True)
+(ROOT / "logs").mkdir(exist_ok=True)
+logging.basicConfig(filename=ROOT / "logs" / "errors.log", level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("batchready")
 CRITERIA = ["clarity", "problem", "insight", "market", "progress", "team"]
 
 # ---------- YC similarity search (tf-idf cosine, no extra deps) ----------
@@ -81,7 +85,8 @@ Return JSON: {{"verdict": "likely invite" | "borderline" | "not yet", "headline"
 "scores": {{criterion: {{"score": 1-5, "evidence": exact founder quote or null, "note": one sentence}}}} for {CRITERIA},
 "improvements": exactly 3 items [{{"title": short imperative, "detail": 2 sentences, concrete and actionable, "inspired_by": name of a SIMILAR company whose approach illustrates it, or null}}],
 "one_liner": a sharper YC-style one-liner for this startup (max 12 words),
-"next_question": the hardest question a real partner would still ask}}.
+"next_question": the hardest question a real partner would still ask,
+"vs_previous": if PREVIOUS ATTEMPT is given, one sentence on what improved or got worse since then, else null}}.
 Base everything on the transcript and the similar funded companies. Be specific, not generic. Never use em dashes."""
 
 
@@ -98,6 +103,8 @@ class Iv(BaseModel):
     report: dict | None = None  # report["quality"]: "quick" first, then "final"
     seen: list[str] = []  # partner's notes on what the camera showed
     tasks: list[dict] = []  # background research delegated during the call
+    previous_id: str | None = None  # earlier attempt by the same founder, for score deltas
+    previous: dict | None = None  # {"verdict", "scores": {criterion: score}, "idea"}
     error: str | None = None
     busy_frame: bool = False
 
@@ -156,8 +163,9 @@ async def run_task(iv: Iv, task: dict):
         task["result"] = "\n".join(c.get("text", "") for c in parts).strip() or "No result."
         task["sources"] = list(dict.fromkeys(a["url"] for c in parts for a in c.get("annotations", []) if a.get("url")))[:5]
         task["status"] = "done"
-    except Exception as e:
-        task["status"], task["result"] = "failed", f"Research failed: {e}"
+    except Exception:
+        log.exception("research task failed: %s", task["query"])
+        task["status"], task["result"] = "failed", "Research failed, ask again in a moment."
     await publish(iv)
 
 
@@ -167,6 +175,8 @@ async def finish(iv: Iv):
     try:
         await analyze(iv)
         prompt = f"TRANSCRIPT:\n{_transcript_text(iv)}\n\nSIMILAR FUNDED COMPANIES:\n{json.dumps(iv.similar)}"
+        if iv.previous:
+            prompt += f"\n\nPREVIOUS ATTEMPT: {json.dumps(iv.previous)}"
 
         async def quick():  # fast verdict on screen in ~10 s, replaced by the final one
             try:
@@ -183,7 +193,8 @@ async def finish(iv: Iv):
         iv.report, iv.status = {**final, "quality": "final"}, "done"
         (REPORTS / f"{iv.id}.json").write_text(iv.model_dump_json(), encoding="utf-8")
     except Exception as e:  # keep the transcript visible even if scoring fails
-        iv.status, iv.error = "failed", f"report failed: {e}"
+        log.exception("report failed for %s", iv.id)
+        iv.status, iv.error = "failed", "The verdict could not be written. Try ending again or start a new interview."
     await publish(iv)
 
 
@@ -196,6 +207,7 @@ async def poll_mazed(iv: Iv):
             try:
                 s = (await c.get(f"{MAZED}/sessions/{iv.session_id}")).json()
             except Exception:
+                log.warning("mazed poll failed for %s", iv.id, exc_info=True)
                 continue
             if s.get("transcript") and len(s["transcript"]) != len(iv.transcript):
                 iv.transcript, iv.status = s["transcript"], "live"
@@ -205,8 +217,8 @@ async def poll_mazed(iv: Iv):
                 scored_upto = founder_lines
                 try:
                     await analyze(iv)
-                except Exception as e:
-                    iv.error = f"live scoring: {e}"
+                except Exception:
+                    log.exception("live scoring failed for %s", iv.id)
             if s.get("status") in ("completed", "failed", "abandoned"):
                 break
     if iv.status in ("waiting", "live"):
@@ -229,12 +241,22 @@ def api_search(q: str, k: int = 5):
 
 class StartBody(BaseModel):
     meeting_url: str | None = None
+    previous_id: str | None = None  # "interview again": compare with this earlier attempt
     manual: bool = False  # typed transcript, no Mazed call (testing / fallback)
 
 
 @app.post("/api/interviews")
 async def start(body: StartBody):
     iv = Iv(id=uuid.uuid4().hex[:10])
+    if body.previous_id:
+        try:
+            prev = _get(body.previous_id)
+            r = prev.report or {}
+            iv.previous_id = prev.id
+            iv.previous = {"idea": prev.idea, "verdict": r.get("verdict"),
+                           "scores": {k: (v or {}).get("score") for k, v in (r.get("scores") or prev.scores).items()}}
+        except HTTPException:
+            pass  # unknown earlier attempt: start fresh
     if not body.manual:
         if not (MAZED_KEY and MAZED_AGENT):
             raise HTTPException(503, "MAZED_API_KEY / MAZED_AGENT_ID not set; use manual mode")
@@ -242,7 +264,12 @@ async def start(body: StartBody):
         async with httpx.AsyncClient(timeout=20) as c:
             r = await c.post(f"{MAZED}/sessions", headers={"Authorization": f"Bearer {MAZED_KEY}"}, json=payload)
         if r.status_code >= 400:
-            raise HTTPException(502, f"Mazed: {r.text[:300]}")
+            log.error("mazed start failed %s: %s", r.status_code, r.text[:500])
+            try:
+                msg = r.json()["error"]["message"]
+            except Exception:  # Mazed sometimes answers with an HTML error page
+                msg = f"the video service answered with status {r.status_code}"
+            raise HTTPException(502, f"Could not start the video call: {msg}. Try again, or practice by typing.")
         s = r.json()
         iv.session_id, iv.join_url = s["id"], s.get("join_url")
         asyncio.create_task(poll_mazed(iv))
@@ -259,6 +286,31 @@ def _get(iv_id: str) -> Iv:
     if f.exists():
         return Iv.model_validate_json(f.read_text(encoding="utf-8"))
     raise HTTPException(404, "no such interview")
+
+
+class ClientError(BaseModel):
+    where: str
+    message: str
+
+
+@app.post("/api/client-error")
+def client_error(body: ClientError):
+    log.error("client %s: %s", body.where[:100], body.message[:1000])
+    return {"ok": True}
+
+
+@app.get("/api/history")
+def history(ids: str):
+    """Summaries of earlier interviews (ids comma-separated, kept in the browser)."""
+    out = []
+    for i in ids.split(",")[:30]:
+        try:
+            iv = _get(i.strip())
+        except HTTPException:
+            continue
+        out.append({"id": iv.id, "idea": iv.idea, "status": iv.status, "verdict": (iv.report or {}).get("verdict"),
+                    "previous_id": iv.previous_id})
+    return out
 
 
 @app.get("/api/interviews/{iv_id}")
@@ -358,8 +410,11 @@ async def frame(iv_id: str, body: Frame):
 async def end(iv_id: str):
     iv = _get(iv_id)
     if iv.session_id:
-        async with httpx.AsyncClient(timeout=20) as c:
-            await c.post(f"{MAZED}/sessions/{iv.session_id}/end", headers={"Authorization": f"Bearer {MAZED_KEY}"})
+        try:
+            async with httpx.AsyncClient(timeout=20) as c:
+                await c.post(f"{MAZED}/sessions/{iv.session_id}/end", headers={"Authorization": f"Bearer {MAZED_KEY}"})
+        except Exception:
+            log.warning("mazed end failed for %s", iv.id, exc_info=True)  # still score what we have
     if iv.status not in ("scoring", "done"):
         asyncio.create_task(finish(iv))
     return {"ok": True}

@@ -112,3 +112,19 @@ def test_frame_rejects_non_image(client):
     bad = client.post(f"/api/interviews/{iv['id']}/frame", json={"image": "data:text/plain;base64,aGk="})
     assert bad.status_code == 200
     assert bad.json().get("skipped") is True
+
+
+def test_interview_again_and_history(client):
+    first = client.post("/api/interviews", json={"manual": True}).json()
+    client.post(f"/api/interviews/{first['id']}/say", json={"role": "end_user", "text": "We build delivery notes."})
+    client.post(f"/api/interviews/{first['id']}/end")
+    for _ in range(50):
+        if client.get(f"/api/interviews/{first['id']}").json()["status"] == "done":
+            break
+        time.sleep(0.1)
+    again = client.post("/api/interviews", json={"manual": True, "previous_id": first["id"]}).json()
+    assert again["previous_id"] == first["id"]
+    assert again["previous"]["verdict"] == "borderline"
+    hist = client.get(f"/api/history?ids={first['id']},{again['id']},nope").json()
+    assert [h["id"] for h in hist] == [first["id"], again["id"]]
+    assert client.post("/api/client-error", json={"where": "test", "message": "boom"}).json()["ok"]
