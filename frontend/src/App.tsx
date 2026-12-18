@@ -213,7 +213,8 @@ function App() {
 
   useEffect(() => {
     if (transcriptEndRef.current) {
-      transcriptEndRef.current.scrollIntoView({ behavior: 'smooth' });
+      const box = transcriptEndRef.current.parentElement;  // scroll only the transcript box, never the page
+      if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
     }
   }, [interview?.transcript]);
 

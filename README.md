@@ -2,7 +2,7 @@
 
 Batchready is a mock Y Combinator interview on a live video call with an AI partner. It scores the pitch live against 6,260 funded YC startups, then returns a verdict and three improvements.
 
-![Batchready](docs/screenshot.png)
+![Batchready](docs/screenshot.jpg)
 
 Not affiliated with Y Combinator.
 

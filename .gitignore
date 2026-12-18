@@ -14,3 +14,4 @@ grok-*.log
 data/reports/
 tools/e2e/*.wav
 tools/e2e/run*.log
+logs/

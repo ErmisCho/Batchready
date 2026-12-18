@@ -34,8 +34,12 @@ await page.waitForURL(/#\/live\//, { timeout: 30000 });
 const id = page.url().split('/').pop();
 log('interview', id);
 
-const frame = page.frameLocator('iframe');
-await frame.getByRole('button', { name: /start call/i }).evaluate((b) => b.click(), null, { timeout: 30000 });
+// Join the Mazed call in its own tab (the page's "Open in new tab" path) with a real click.
+const { join_url } = await (await fetch(`${base}/api/interviews/${id}`)).json();
+const call = await ctx.newPage();
+await call.goto(join_url);
+await call.getByRole('button', { name: /start call/i }).click({ timeout: 30000 });
+await page.bringToFront();
 log('call started');
 
 // The founder audio is ~155 s; watch the board while it plays.

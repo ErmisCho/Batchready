@@ -66,7 +66,7 @@
   flex: 1;
   background: #000;
   position: relative;
-  min-height: 420px;
+  min-height: max(560px, 72vh);
 }
 
 .call-frame iframe {
