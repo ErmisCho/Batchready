@@ -1,9 +1,85 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { FormEvent } from 'react';
 import './App.css';
-import type { Interview, Score, Company, Task } from './types';
+import type { Interview, Score, Company, Task, HistoryItem } from './types';
 
 const API_BASE = '/api';
+
+const HISTORY_KEY = 'batchready.history';
+
+const MAX_HISTORY = 20;
+
+async function api(path: string, init: RequestInit = {}): Promise<any> {
+  const headers = new Headers(init.headers);
+  headers.set('ngrok-skip-browser-warning', '1');
+  if (init.method === 'POST' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const config: RequestInit = { ...init, headers };
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, config);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Network error';
+    await reportClientError(`fetch-${path}`, msg).catch(() => {});
+    throw new Error('The server is busy, please try again in a few seconds.');
+  }
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    let bodyText = '';
+    try {
+      bodyText = await res.text();
+      let json;
+      try {
+        json = JSON.parse(bodyText);
+      } catch (_) {}
+      if (json && typeof json === 'object' && json.detail) {
+        detail = json.detail;
+      } else if (bodyText) {
+        detail = bodyText.slice(0, 120);
+      }
+    } catch (_) {}
+    await reportClientError(`api-${path}`, `${res.status} ${detail.slice(0, 200)}`).catch(() => {});
+    throw new Error(detail);
+  }
+
+  if (res.headers.get('content-type')?.includes('application/json')) {
+    return res.json();
+  }
+  const text = await res.text();
+  if (text) {
+    await reportClientError(`api-${path}`, `unexpected non-json: ${text.slice(0, 100)}`).catch(() => {});
+    throw new Error('The server is busy, please try again in a few seconds.');
+  }
+  return null;
+}
+
+async function reportClientError(where: string, message: string) {
+  try {
+    await fetch(`${API_BASE}/client-error`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': '1' },
+      body: JSON.stringify({ where, message: message.slice(0, 300) }),
+    });
+  } catch (_) {}
+}
+
+function loadHistory(): string[] {
+  try {
+    const stored = localStorage.getItem(HISTORY_KEY);
+    return stored ? JSON.parse(stored) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveHistory(ids: string[]) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(ids));
+  } catch (_) {}
+}
 
 function App() {
   const [hash, setHash] = useState(() => window.location.hash || '#/');
@@ -13,6 +89,8 @@ function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [meetingUrl, setMeetingUrl] = useState('');
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const eventSourceRef = useRef<EventSource | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -27,6 +105,21 @@ function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
+  useEffect(() => {
+    const handleError = (e: ErrorEvent) => {
+      reportClientError('window.onerror', e.message + ' ' + (e.filename || '')).catch(() => {});
+    };
+    const handleRejection = (e: PromiseRejectionEvent) => {
+      reportClientError('unhandledrejection', String(e.reason)).catch(() => {});
+    };
+    window.addEventListener('error', handleError);
+    window.addEventListener('unhandledrejection', handleRejection);
+    return () => {
+      window.removeEventListener('error', handleError);
+      window.removeEventListener('unhandledrejection', handleRejection);
+    };
+  }, []);
+
   const currentPath = hash.replace('#', '');
   const isHome = currentPath === '/' || currentPath === '';
   const liveMatch = currentPath.match(/^\/live\/(.+)$/);
@@ -34,11 +127,32 @@ function App() {
   const liveId = liveMatch ? liveMatch[1] : null;
   const reportId = reportMatch ? reportMatch[1] : null;
 
+  const loadHistoryList = async () => {
+    const ids = loadHistory();
+    if (!ids.length) {
+      setHistory([]);
+      return;
+    }
+    setHistoryLoading(true);
+    try {
+      const items: HistoryItem[] = await api(`/history?ids=${ids.join(',')}`);
+      setHistory(items);
+    } catch (e) {
+      setError('Could not load history');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const addToHistory = (id: string) => {
+    let ids = loadHistory();
+    ids = [id, ...ids.filter(x => x !== id)].slice(0, MAX_HISTORY);
+    saveHistory(ids);
+  };
+
   const fetchInterview = async (id: string) => {
     try {
-      const res = await fetch(`${API_BASE}/interviews/${id}`);
-      if (!res.ok) throw new Error('Failed to fetch');
-      const data: Interview = await res.json();
+      const data: Interview = await api(`/interviews/${id}`);
       setInterview(data);
       if (data.seen) setSeenList(data.seen);
       if (data.report && (liveId || reportId)) {
@@ -48,35 +162,32 @@ function App() {
         window.location.hash = `/report/${id}`;
       }
       return data;
-    } catch (e) {
-      setError('Failed to load interview');
+    } catch (e: any) {
+      setError(e.message || 'Failed to load interview');
       return null;
     }
   };
 
-  const startInterview = async (manual: boolean) => {
+  const startInterview = async (manual: boolean, previousId?: string) => {
     setIsLoading(true);
     setError('');
     try {
       const body: any = { manual };
+      if (previousId) body.previous_id = previousId;
       if (meetingUrl.trim()) body.meeting_url = meetingUrl.trim();
-      const res = await fetch(`${API_BASE}/interviews`, {
+      const data: Interview = await api('/interviews', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      if (res.status === 503) {
-        const msg = await res.text();
-        setError(msg || 'Service unavailable. Try manual mode.');
-        setIsLoading(false);
-        return;
-      }
-      if (!res.ok) throw new Error('Failed to start');
-      const data: Interview = await res.json();
       setInterview(data);
+      addToHistory(data.id);
       window.location.hash = `/live/${data.id}`;
-    } catch (e) {
-      setError('Failed to start interview');
+    } catch (e: any) {
+      if (e.message.includes('503') || e.message.includes('502')) {
+        setError('Service is busy. Try typed mode instead.');
+      } else {
+        setError(e.message || 'Failed to start interview');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -96,13 +207,19 @@ function App() {
         }
         if (data.status === 'done' || data.status === 'failed') {
           es.close();
+          eventSourceRef.current = null;
           window.location.hash = `/report/${data.id}`;
         }
       } catch (_) {}
     };
     es.onerror = () => {
+      // The server closes each stream after 25 s; reconnect unless this page has moved on.
       es.close();
+      if (eventSourceRef.current !== es) return;
       eventSourceRef.current = null;
+      setTimeout(() => {
+        if (eventSourceRef.current === null && window.location.hash.endsWith(id)) setupEventSource(id, isReport);
+      }, 1500);
     };
   };
 
@@ -111,15 +228,14 @@ function App() {
     if (!liveId || !manualInput.trim() || !interview) return;
     setIsLoading(true);
     try {
-      await fetch(`${API_BASE}/interviews/${liveId}/say`, {
+      await api(`/interviews/${liveId}/say`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role, text: manualInput.trim() }),
       });
       setManualInput('');
       await fetchInterview(liveId);
-    } catch (_) {
-      setError('Failed to send message');
+    } catch (e: any) {
+      setError(e.message || 'Failed to send message');
     } finally {
       setIsLoading(false);
     }
@@ -129,10 +245,10 @@ function App() {
     if (!liveId || !interview) return;
     setIsLoading(true);
     try {
-      await fetch(`${API_BASE}/interviews/${liveId}/end`, { method: 'POST' });
+      await api(`/interviews/${liveId}/end`, { method: 'POST' });
       await fetchInterview(liveId);
-    } catch (_) {
-      setError('Failed to end interview');
+    } catch (e: any) {
+      setError(e.message || 'Failed to end interview');
     } finally {
       setIsLoading(false);
     }
@@ -154,13 +270,11 @@ function App() {
     ctx.drawImage(videoRef.current, 0, 0, w, h);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
     try {
-      await fetch(`${API_BASE}/interviews/${id}/frame`, {
+      await api(`/interviews/${id}/frame`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image: dataUrl }),
       });
       if (isManualButton) {
-        // optimistic update
         setSeenList(prev => ['Just showed a frame (partner will note it)', ...prev]);
       }
     } catch (_) {}
@@ -179,7 +293,7 @@ function App() {
         captureAndSendFrame(id);
       }, 12000);
     } catch (_) {
-      setCameraActive(false); // hide on failure
+      setCameraActive(false);
     }
   };
 
@@ -198,7 +312,6 @@ function App() {
     setCameraActive(false);
   };
 
-  // One live connection per page: the server sends the current state first, then every change.
   useEffect(() => {
     const id = liveId || reportId;
     if (!id) return;
@@ -213,22 +326,36 @@ function App() {
 
   useEffect(() => {
     if (transcriptEndRef.current) {
-      const box = transcriptEndRef.current.parentElement;  // scroll only the transcript box, never the page
+      const box = transcriptEndRef.current.parentElement;
       if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
     }
   }, [interview?.transcript]);
 
-  const renderScore = (key: string, scoreData: Score | undefined) => {
+  useEffect(() => {
+    if (isHome) {
+      loadHistoryList();
+    }
+  }, [isHome]);
+
+  const renderScore = (key: string, scoreData: Score | undefined, previousScores?: Record<string, number | null> | null) => {
     const s = scoreData || { score: null, evidence: null, note: null };
     const percent = s.score ? (s.score / 5) * 100 : 0;
     const color = s.score && s.score >= 4 ? 'var(--success)' : s.score && s.score >= 3 ? 'var(--warning)' : 'var(--yc-orange)';
     const displayScore = s.score ?? 'listening...';
     const showBar = s.score !== null;
+    let delta: React.ReactNode = null;
+    if (previousScores && previousScores[key] !== undefined && previousScores[key] !== null && s.score !== null) {
+      const prev = previousScores[key]!;
+      const diff = s.score - prev;
+      const arrow = diff > 0 ? '↑' : diff < 0 ? '↓' : '';
+      const deltaColor = diff > 0 ? 'var(--success)' : diff < 0 ? 'var(--danger)' : 'var(--text-muted)';
+      delta = <span style={{ fontSize: '0.8rem', marginLeft: '0.5rem', color: deltaColor }}>{prev} → {s.score} {arrow}</span>;
+    }
     return (
       <div key={key} className="score-card">
         <div className="score-header">
           <span style={{ textTransform: 'capitalize' }}>{key}</span>
-          <span style={{ fontWeight: 600, color }}>{displayScore}</span>
+          <span style={{ fontWeight: 600, color }}>{displayScore}{delta}</span>
         </div>
         <div className="score-bar">
           {showBar ? (
@@ -263,10 +390,7 @@ function App() {
       let processed = line.trim();
       if (!processed) return null;
 
-      // Strip [[1]] style markers
       processed = processed.replace(/\[\[(\d+)\]\]/g, '<sup>$1</sup>');
-
-      // Convert markdown links [text](url)
       processed = processed.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
 
       if (processed.startsWith('- ')) {
@@ -329,6 +453,24 @@ function App() {
     );
   };
 
+  const dismissError = () => setError('');
+
+  if (error) {
+    return (
+      <div className="app error-banner-container">
+        <div className="error-banner">
+          {error}
+          <button onClick={dismissError} style={{ marginLeft: '1rem', background: 'transparent', border: 'none', color: 'white', cursor: 'pointer' }}>×</button>
+        </div>
+        <div style={{ padding: '2rem', textAlign: 'center' }}>
+          <button onClick={() => { setError(''); window.location.hash = '#/'; }} className="manual-btn">
+            Return home
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (isHome) {
     return (
       <div className="app home">
@@ -360,7 +502,40 @@ function App() {
             />
           </div>
         </div>
-        {error && <p style={{ color: '#ef4444', marginTop: '1rem' }}>{error}</p>}
+
+        <div style={{ width: '100%', maxWidth: '780px', margin: '3rem auto 0' }}>
+          <h2 style={{ marginBottom: '1rem', color: 'white' }}>Your interviews</h2>
+          {historyLoading && <div style={{ color: 'var(--text-muted)' }}>Loading...</div>}
+          {!historyLoading && history.length === 0 && <div style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>No previous interviews yet.</div>}
+          {history.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              {history.map((item) => {
+                const verdict = item.verdict ? (
+                  <span className={`verdict-badge ${item.verdict === 'likely invite' ? 'likely' : item.verdict === 'borderline' ? 'borderline' : 'not-yet'}`}>
+                    {item.verdict.toUpperCase()}
+                  </span>
+                ) : null;
+                const statusLabel = item.status === 'waiting' || item.status === 'live' ? ' (live)' : '';
+                return (
+                  <a
+                    key={item.id}
+                    href={item.status === 'waiting' || item.status === 'live' ? `#/live/${item.id}` : `#/report/${item.id}`}
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--card)', padding: '1rem 1.25rem', borderRadius: '12px', border: '1px solid var(--border)', color: 'white', textDecoration: 'none' }}
+                  >
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 500 }}>{item.idea || 'Untitled'}</div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                      {verdict}
+                      <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{statusLabel}</div>
+                    </div>
+                  </a>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <footer>Not affiliated with Y Combinator.</footer>
       </div>
     );
@@ -368,8 +543,10 @@ function App() {
 
   if (reportId && interview) {
     const r = interview.report;
+    const prev = interview.previous;
     const isQuick = r?.quality === 'quick';
     const verdictClass = r && (r.verdict === 'likely invite' ? 'likely' : r.verdict === 'borderline' ? 'borderline' : 'not-yet');
+    const hasVsPrevious = r && r.vs_previous;
     return (
       <div className="app report-container">
         <div>
@@ -384,10 +561,17 @@ function App() {
           {r && <p style={{ fontSize: '1.35rem', color: 'var(--text-muted)', marginTop: '1rem' }}>{r.one_liner}</p>}
         </div>
 
+        {hasVsPrevious && r && r.vs_previous && (
+          <div style={{ background: '#052e16', border: '1px solid #22c55e', borderRadius: '12px', padding: '1.25rem', color: 'var(--success)' }}>
+            <div style={{ fontWeight: 600, marginBottom: '0.5rem' }}>Since your last attempt</div>
+            <div>{r.vs_previous}</div>
+          </div>
+        )}
+
         <div>
           <h2>Scores</h2>
           <div className="score-grid">
-            {r && Object.entries(r.scores).map(([k, v]) => renderScore(k, v))}
+            {r && Object.entries(r.scores).map(([k, v]) => renderScore(k, v, prev ? prev.scores : null))}
           </div>
         </div>
 
@@ -439,12 +623,37 @@ function App() {
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: '1rem', marginTop: '2rem' }}>
-          <button onClick={() => { navigator.clipboard.writeText(window.location.href); alert('Link copied'); }} style={{ padding: '0.75rem 2rem', background: 'var(--card)', border: '1px solid var(--border)', borderRadius: '9999px' }}>
-            Copy link
+        <div style={{ display: 'flex', gap: '1rem', marginTop: '2rem', flexWrap: 'wrap' }}>
+          <button
+            onClick={async () => {
+              try {
+                await startInterview(false, reportId!);
+              } catch (e: any) {
+                if (e.message.includes('50')) {
+                  try {
+                    await startInterview(true, reportId!);
+                  } catch (e2: any) {
+                    setError(e2.message || 'Could not start follow-up interview');
+                  }
+                } else {
+                  setError(e.message || 'Could not start follow-up interview');
+                }
+              }
+            }}
+            disabled={isLoading}
+            className="start-btn"
+            style={{ padding: '0.75rem 2rem' }}
+          >
+            Interview again with this idea
           </button>
           <button onClick={() => { window.location.hash = '#/'; setInterview(null); }} className="manual-btn">
-            Try again
+            New interview
+          </button>
+          <button onClick={() => { window.location.hash = '#/'; }} className="manual-btn">
+            Your interviews
+          </button>
+          <button onClick={() => { navigator.clipboard.writeText(window.location.href); alert('Link copied'); }} style={{ padding: '0.75rem 2rem', background: 'var(--card)', border: '1px solid var(--border)', borderRadius: '9999px' }}>
+            Copy link
           </button>
         </div>
         <footer>Not affiliated with Y Combinator.</footer>
@@ -454,6 +663,7 @@ function App() {
 
   if (liveId && interview) {
     const isManual = !interview.join_url;
+    const isEnded = interview.status === 'scoring' || interview.status === 'done' || interview.status === 'failed';
     return (
       <div className="app" style={{ padding: '1rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
@@ -466,29 +676,34 @@ function App() {
           </div>
         </div>
 
-          {!isManual && (
-            <div className="step-strip">
-              <div className={`step ${!interview.transcript.some(t => t.role === 'end_user' || t.role === 'agent') ? 'active' : ''}`}>
-                <div className="step-number">1</div>
-                <div>Click <strong>Start call</strong> in the video window</div>
-              </div>
-              <div className="step">
-                <div className="step-number">2</div>
-                <div>Pitch like it&apos;s the real YC interview</div>
-              </div>
-              <div className="step">
-                <div className="step-number">3</div>
-                <div>End interview for your verdict</div>
-              </div>
-              <div className="step" style={{ opacity: 0.6, fontSize: '0.95rem' }}>
-                Tip: ask the partner to look something up, like your competitors.
-              </div>
+        {!isManual && !isEnded && (
+          <div className="step-strip">
+            <div className={`step ${!interview.transcript.some(t => t.role === 'end_user' || t.role === 'agent') ? 'active' : ''}`}>
+              <div className="step-number">1</div>
+              <div>Click <strong>Start call</strong> in the video window</div>
             </div>
-          )}
+            <div className="step">
+              <div className="step-number">2</div>
+              <div>Pitch like it&apos;s the real YC interview</div>
+            </div>
+            <div className="step">
+              <div className="step-number">3</div>
+              <div>End interview for your verdict</div>
+            </div>
+            <div className="step" style={{ opacity: 0.6, fontSize: '0.95rem' }}>
+              Tip: ask the partner to look something up, like your competitors.
+            </div>
+          </div>
+        )}
         <div className="live-container">
           <div className="call-panel">
             <div className="call-frame" style={{ position: 'relative' }}>
-              {interview.join_url ? (
+              {isEnded ? (
+                <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', flexDirection: 'column', gap: '1rem', padding: '2rem', textAlign: 'center', background: '#111' }}>
+                  <div style={{ fontSize: '3.5rem' }}>Call ended</div>
+                  <div>Your verdict is being written...</div>
+                </div>
+              ) : interview.join_url ? (
                 <>
                   <iframe 
                     src={interview.join_url} 
@@ -508,7 +723,7 @@ function App() {
               )}
             </div>
 
-            {isManual && (
+            {isManual && !isEnded && (
               <div className="manual-chat">
                 <form onSubmit={sendMessage} style={{ display: 'flex', gap: '0.75rem' }}>
                   <select value={role} onChange={(e) => setRole(e.target.value as 'end_user' | 'agent')} style={{ padding: '0.75rem', background: 'var(--card)', border: '1px solid var(--border)', borderRadius: '8px', color: 'white' }}>
@@ -569,7 +784,7 @@ function App() {
               </div>
             )}
 
-            {cameraActive && (
+            {cameraActive && !isEnded && (
               <div style={{ background: 'var(--card)', borderRadius: '12px', padding: '1rem', border: '1px solid var(--border)' }}>
                 <h3 style={{ marginBottom: '0.75rem' }}>Camera preview</h3>
                 <video ref={videoRef} style={{ width: '100%', borderRadius: '8px', display: 'block', maxHeight: '160px', objectFit: 'cover' }} muted playsInline />

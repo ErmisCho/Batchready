@@ -19,7 +19,17 @@ keep() {  # keep <name> <dir> <command...>: rerun the command whenever it exits
 
 trap 'kill 0' EXIT
 keep frontend "$ROOT/frontend" npx vite build --watch &
-keep backend "$ROOT/backend" uv run uvicorn app:app --port 8765 --reload --reload-dir . &
+keep backend "$ROOT/backend" uv run uvicorn app:app --port 8765 &
+# uvicorn --reload hangs on Windows here, so restart the backend ourselves when its code changes
+(last=$(stat -c %Y "$ROOT"/backend/*.py | sort -n | tail -1)
+ while sleep 3; do
+   now=$(stat -c %Y "$ROOT"/backend/*.py | sort -n | tail -1)
+   if [ "$now" != "$last" ]; then
+     last=$now
+     pid=$(netstat -ano | grep ":8765 .*LISTENING" | awk '{print $NF}' | head -1)
+     [ -n "$pid" ] && taskkill //PID "$pid" //T //F >/dev/null 2>&1 && echo "$(date '+%F %T') code changed, backend restarted" >> "$ROOT/logs/backend.log"
+   fi
+ done) &
 keep ngrok "$ROOT" ngrok http 8765 --url "$DOMAIN" --log stdout &
 echo "Batchready: https://$DOMAIN  (logs in $ROOT/logs)"
 wait

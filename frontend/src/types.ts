@@ -27,6 +27,7 @@ export type Report = {
   one_liner: string;
   next_question: string;
   quality?: 'quick' | 'final';
+  vs_previous?: string | null;
 };
 
 export type Task = {
@@ -51,4 +52,18 @@ export type Interview = {
   error: string | null;
   seen?: string[];
   tasks?: Task[];
+  previous?: {
+    idea: string | null;
+    verdict: string | null;
+    scores: Record<string, number | null>;
+  } | null;
+  previous_id?: string | null;
+};
+
+export type HistoryItem = {
+  id: string;
+  idea: string | null;
+  status: string;
+  verdict: string | null;
+  previous_id: string | null;
 };

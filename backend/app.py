@@ -324,11 +324,13 @@ async def events(iv_id: str):
     cond = _changed.setdefault(iv.id, asyncio.Condition())
 
     async def gen():
+        # shortcut: each stream lives at most 25 s and the page reconnects, so a code reload never waits on open boards
+        deadline = asyncio.get_running_loop().time() + 25
         yield f"data: {iv.model_dump_json()}\n\n"
-        while iv.status not in ("done", "failed"):
+        while iv.status not in ("done", "failed") and asyncio.get_running_loop().time() < deadline:
             async with cond:
                 try:
-                    await asyncio.wait_for(cond.wait(), 15)
+                    await asyncio.wait_for(cond.wait(), 10)
                 except asyncio.TimeoutError:
                     yield ": ping\n\n"
                     continue
