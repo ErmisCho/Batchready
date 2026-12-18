@@ -3,6 +3,9 @@ import type { FormEvent } from 'react';
 import './App.css';
 import AgentsBar from './AgentsBar';
 import PhoneQR from './PhoneQR';
+
+// Phones let only one thing use the camera: leave it to the call window.
+const isPhone = window.matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
 import type { Interview, Score, Company, Task, HistoryItem } from './types';
 
 const API_BASE = '/api';
@@ -319,7 +322,7 @@ function App() {
     const id = liveId || reportId;
     if (!id) return;
     setupEventSource(id, !!reportId);
-    if (liveId) startCamera(liveId);
+    if (liveId && !isPhone) startCamera(liveId);
     return () => {
       eventSourceRef.current?.close();
       eventSourceRef.current = null;
@@ -672,7 +675,7 @@ function App() {
     const isEnded = interview.status === 'scoring' || interview.status === 'done' || interview.status === 'failed';
     return (
       <div className="app" style={{ padding: '1rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+        <div className="live-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
           <h2 style={{ color: 'white' }}>Batchready Live</h2>
           <div style={{ display: 'flex', gap: '1rem' }}>
             <button onClick={endInterview} disabled={isLoading || interview.status === 'scoring'} style={{ background: 'var(--yc-orange)', color: 'white', padding: '0.6rem 1.5rem', borderRadius: '9999px', border: 'none' }}>
@@ -714,13 +717,15 @@ function App() {
                 <>
                   <iframe 
                     src={interview.join_url} 
-                    allow="camera; microphone; autoplay; display-capture" 
+                    allow="camera; microphone; autoplay; display-capture; fullscreen" 
                     style={{ width: '100%', height: '100%', border: 'none', minHeight: '420px' }} 
                   />
+                  {!isPhone && (<>
                   <a href={interview.join_url} target="_blank" style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'rgba(0,0,0,0.7)', color: 'white', padding: '0.5rem 1rem', borderRadius: '6px', fontSize: '0.9rem', zIndex: 10 }}>
                     Open in new tab
                   </a>
                   <PhoneQR url={interview.join_url} />
+                  </>)}
                 </>
               ) : (
                 <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', flexDirection: 'column', gap: '1rem', padding: '2rem', textAlign: 'center' }}>
