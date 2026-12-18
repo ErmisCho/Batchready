@@ -30,6 +30,6 @@ keep backend "$ROOT/backend" uv run uvicorn app:app --port 8765 &
      [ -n "$pid" ] && taskkill //PID "$pid" //T //F >/dev/null 2>&1 && echo "$(date '+%F %T') code changed, backend restarted" >> "$ROOT/logs/backend.log"
    fi
  done) &
-keep ngrok "$ROOT" ngrok http 8765 --url "$DOMAIN" --log stdout &
+keep ngrok "$ROOT" ngrok http 127.0.0.1:8765 --url "$DOMAIN" --log stdout &
 echo "Batchready: https://$DOMAIN  (logs in $ROOT/logs)"
 wait
