@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import re
+import time
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -105,11 +106,17 @@ class Iv(BaseModel):
     tasks: list[dict] = []  # background research delegated during the call
     previous_id: str | None = None  # earlier attempt by the same founder, for score deltas
     previous: dict | None = None  # {"verdict", "scores": {criterion: score}, "idea"}
+    agents: dict = {}  # name -> {"status": "idle"|"working"|"done"|"failed", "detail": str, "at": unix time}
     error: str | None = None
     busy_frame: bool = False
 
 
 IVS: dict[str, Iv] = {}
+
+
+def act(iv: "Iv", name: str, status: str, detail: str):
+    """Record what a background agent is doing, for the live 'agents at work' strip."""
+    iv.agents = {**iv.agents, name: {"status": status, "detail": detail, "at": time.time()}}
 _changed: dict[str, asyncio.Condition] = {}
 
 
@@ -138,21 +145,43 @@ async def analyze(iv: Iv):
     if not any(m["role"] == "end_user" for m in iv.transcript):
         return
     cands = _candidates(iv)
-    out = await grok_json(LIVE_PROMPT, f"DELEGATED: {[t['title'] for t in iv.tasks]}\n\nTRANSCRIPT:\n{_transcript_text(iv)}\n\nCANDIDATES:\n{json.dumps([{k: c[k] for k in ('name', 'batch', 'one_liner')} for c in cands])}")
+    act(iv, "scorer", "working", "Scoring your latest answer")
+    act(iv, "matcher", "working", f"Comparing with {len(COMPANIES):,} funded startups")
+    await publish(iv)
+    try:
+        out = await _live_scores(iv, cands)
+    except Exception:
+        act(iv, "scorer", "failed", "Scoring hiccup, retrying on your next answer")
+        act(iv, "matcher", "idle", "Waiting")
+        await publish(iv)
+        raise
     iv.idea = out.get("idea") or iv.idea
     iv.scores = out.get("scores") or iv.scores
     iv.similar = _pick(cands, out.get("similar")) or iv.similar
+    act(iv, "scorer", "idle", f"Scored {sum(1 for v in iv.scores.values() if (v or {}).get('score') is not None)} of 6 criteria")
+    act(iv, "matcher", "idle", f"{len(iv.similar)} similar funded startups found")
+    _spawn_tasks(iv, out)
+    await publish(iv)
+
+
+async def _live_scores(iv: Iv, cands: list[dict]) -> dict:
+    return await grok_json(LIVE_PROMPT, f"DELEGATED: {[t['title'] for t in iv.tasks]}\n\nTRANSCRIPT:\n{_transcript_text(iv)}\n\nCANDIDATES:\n{json.dumps([{k: c[k] for k in ('name', 'batch', 'one_liner')} for c in cands])}")
+
+
+
+def _spawn_tasks(iv: Iv, out: dict):
     known = {t["title"].lower() for t in iv.tasks}
     for t in (out.get("tasks") or [])[:3]:
         if t.get("title") and t.get("query") and t["title"].lower() not in known:
             task = {"id": uuid.uuid4().hex[:6], "title": t["title"], "query": t["query"], "status": "running", "result": None, "sources": []}
             iv.tasks.append(task)
             asyncio.create_task(run_task(iv, task))
-    await publish(iv)
 
 
 async def run_task(iv: Iv, task: dict):
     """Background research delegated during the call: Grok with live web search."""
+    act(iv, "researcher", "working", f"Researching: {task['title']}")
+    await publish(iv)
     try:
         async with httpx.AsyncClient(timeout=120) as c:
             r = await c.post("https://api.x.ai/v1/responses", headers={"Authorization": f"Bearer {XAI_KEY}"}, json={
@@ -163,7 +192,9 @@ async def run_task(iv: Iv, task: dict):
         task["result"] = "\n".join(c.get("text", "") for c in parts).strip() or "No result."
         task["sources"] = list(dict.fromkeys(a["url"] for c in parts for a in c.get("annotations", []) if a.get("url")))[:5]
         task["status"] = "done"
+        act(iv, "researcher", "done", f"Finished: {task['title']}")
     except Exception:
+        act(iv, "researcher", "failed", f"Could not finish: {task['title']}")
         log.exception("research task failed: %s", task["query"])
         task["status"], task["result"] = "failed", "Research failed, ask again in a moment."
     await publish(iv)
@@ -171,6 +202,8 @@ async def run_task(iv: Iv, task: dict):
 
 async def finish(iv: Iv):
     iv.status = "scoring"
+    act(iv, "partner", "done", "Call ended")
+    act(iv, "judge", "working", "Writing a quick verdict, then the full review")
     await publish(iv)
     try:
         await analyze(iv)
@@ -183,6 +216,7 @@ async def finish(iv: Iv):
                 r = await grok_json(REPORT_PROMPT, prompt)
                 if iv.status == "scoring":
                     iv.report = {**r, "quality": "quick"}
+                    act(iv, "judge", "working", "Quick verdict ready, full review in progress")
                     await publish(iv)
             except Exception:
                 pass
@@ -191,9 +225,11 @@ async def finish(iv: Iv):
         final = await grok_json(REPORT_PROMPT, prompt, REPORT_MODEL)
         q.cancel()
         iv.report, iv.status = {**final, "quality": "final"}, "done"
+        act(iv, "judge", "done", f"Verdict: {final.get('verdict', 'ready')}")
         (REPORTS / f"{iv.id}.json").write_text(iv.model_dump_json(), encoding="utf-8")
     except Exception as e:  # keep the transcript visible even if scoring fails
         log.exception("report failed for %s", iv.id)
+        act(iv, "judge", "failed", "Verdict failed")
         iv.status, iv.error = "failed", "The verdict could not be written. Try ending again or start a new interview."
     await publish(iv)
 
@@ -211,6 +247,9 @@ async def poll_mazed(iv: Iv):
                 continue
             if s.get("transcript") and len(s["transcript"]) != len(iv.transcript):
                 iv.transcript, iv.status = s["transcript"], "live"
+                last = next((m for m in reversed(iv.transcript) if m["role"] in ("agent", "end_user")), None)
+                if last:
+                    act(iv, "partner", "working", "Speaking" if last["role"] == "agent" else "Listening to you")
                 await publish(iv)
             founder_lines = sum(m["role"] == "end_user" for m in iv.transcript)
             if founder_lines > scored_upto:
@@ -272,8 +311,10 @@ async def start(body: StartBody):
             raise HTTPException(502, f"Could not start the video call: {msg}. Try again, or practice by typing.")
         s = r.json()
         iv.session_id, iv.join_url = s["id"], s.get("join_url")
+        act(iv, "partner", "idle", "Waiting for you to click Start call")
         asyncio.create_task(poll_mazed(iv))
     else:
+        act(iv, "partner", "idle", "Waiting for your answer")
         iv.transcript.append({"role": "agent", "text": "Hi, I'm your partner for today. You have ten minutes. What are you working on?"})
     IVS[iv.id] = iv
     return iv
@@ -369,7 +410,10 @@ If a RESEARCH line appeared since your last turn, mention its key finding in one
 
 
 async def partner_reply(iv: Iv):
+    act(iv, "partner", "working", "Thinking of the next question")
+    await publish(iv)
     out = await grok_json(PARTNER_PROMPT, _transcript_text(iv))
+    act(iv, "partner", "idle", "Waiting for your answer")
     if out.get("text"):
         iv.transcript.append({"role": "agent", "text": out["text"]})
         await publish(iv)
@@ -392,6 +436,8 @@ async def frame(iv_id: str, body: Frame):
     if iv.busy_frame or iv.status not in ("waiting", "live") or not body.image.startswith("data:image/") or len(body.image) > 3_000_000:
         return {"note": None, "skipped": True}
     iv.busy_frame = True
+    act(iv, "vision", "working", "Looking at your camera")
+    await publish(iv)
     try:
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post("https://api.x.ai/v1/chat/completions", headers={"Authorization": f"Bearer {XAI_KEY}"}, json={
@@ -402,8 +448,14 @@ async def frame(iv_id: str, body: Frame):
             note = json.loads(r.json()["choices"][0]["message"]["content"]).get("note")
         if note:
             iv.seen.append(note)
-            await publish(iv)
+        act(iv, "vision", "idle", "Noted something you showed" if note else "Nothing new on camera")
+        await publish(iv)
         return {"note": note}
+    except Exception:
+        log.warning("vision failed for %s", iv.id, exc_info=True)
+        act(iv, "vision", "failed", "Could not read the camera frame")
+        await publish(iv)
+        return {"note": None}
     finally:
         iv.busy_frame = False
 

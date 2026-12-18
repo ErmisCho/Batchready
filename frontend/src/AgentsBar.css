@@ -1,0 +1,123 @@
+.agents-bar {
+  background: #1a1a1a;
+  border: 1px solid #2a2a2a;
+  border-radius: 8px;
+  padding: 12px;
+  color: #eee;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.agents-bar-header {
+  font-size: 13px;
+  font-weight: 600;
+  color: #888;
+  margin-bottom: 10px;
+  padding-left: 4px;
+  letter-spacing: 0.5px;
+}
+
+.agents-bar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.agent-pill {
+  background: #222;
+  border: 1px solid #2a2a2a;
+  border-radius: 6px;
+  padding: 9px 11px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  position: relative;
+  overflow: hidden;
+  transition: border-color 0.2s ease;
+}
+
+.agent-pill.working {
+  border-color: #f26522;
+  animation: working-shimmer 2s linear infinite;
+}
+
+@keyframes working-shimmer {
+  0% { box-shadow: 0 0 0 0 rgba(242, 101, 34, 0.3); }
+  50% { box-shadow: 0 0 0 6px rgba(242, 101, 34, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(242, 101, 34, 0); }
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 5px;
+}
+
+.status-dot.idle {
+  background: #555;
+}
+
+.status-dot.working {
+  background: #f26522;
+  box-shadow: 0 0 6px #f26522;
+}
+
+.status-dot.done {
+  background: #22c55e;
+}
+
+.status-dot.failed {
+  background: #ef4444;
+}
+
+.status-dot.pulse {
+  animation: pulse-dot 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.agent-content {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.agent-label {
+  font-weight: 600;
+  font-size: 13px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.agent-subtitle {
+  font-size: 11px;
+  font-weight: 400;
+  color: #888;
+}
+
+.agent-detail {
+  font-size: 12.5px;
+  color: #ddd;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-time {
+  font-size: 10px;
+  color: #666;
+  margin-top: 4px;
+}
+
+@media (max-width: 680px) {
+  .agents-bar-grid {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
+}

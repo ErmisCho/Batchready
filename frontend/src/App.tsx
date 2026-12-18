@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { FormEvent } from 'react';
 import './App.css';
+import AgentsBar from './AgentsBar';
 import type { Interview, Score, Company, Task, HistoryItem } from './types';
 
 const API_BASE = '/api';
@@ -695,6 +696,7 @@ function App() {
             </div>
           </div>
         )}
+        <AgentsBar agents={interview.agents} />
         <div className="live-container">
           <div className="call-panel">
             <div className="call-frame" style={{ position: 'relative' }}>

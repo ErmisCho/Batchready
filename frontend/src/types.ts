@@ -50,6 +50,7 @@ export type Interview = {
   scores: Record<'clarity' | 'problem' | 'insight' | 'market' | 'progress' | 'team', Score>;
   report: Report | null;
   error: string | null;
+  agents?: Record<string, { status: 'idle' | 'working' | 'done' | 'failed'; detail: string; at: number }>;
   seen?: string[];
   tasks?: Task[];
   previous?: {
