@@ -1,0 +1,276 @@
+"""Batchready backend: mock YC interview over a Mazed video call, scored by Grok."""
+import asyncio
+import json
+import math
+import os
+import re
+import uuid
+from collections import Counter
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+ROOT = Path(__file__).resolve().parent.parent
+for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
+    if "=" in line and not line.lstrip().startswith("#"):
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip())
+
+XAI_KEY = os.environ["GROK_KEY"]
+MAZED_KEY = os.getenv("MAZED_API_KEY", "")
+MAZED_AGENT = os.getenv("MAZED_AGENT_ID", "")
+MODEL = os.getenv("GROK_MODEL", "grok-4.20-0309-non-reasoning")
+REPORT_MODEL = os.getenv("GROK_REPORT_MODEL", "grok-4.7")
+MAZED = "https://api.mazed.ai/v1"
+REPORTS = ROOT / "data" / "reports"
+REPORTS.mkdir(parents=True, exist_ok=True)
+CRITERIA = ["clarity", "problem", "insight", "market", "progress", "team"]
+
+# ---------- YC similarity search (tf-idf cosine, no extra deps) ----------
+_STOP = set("a an and are as at be by for from has have in is it its of on or that the this to with we our you your they their will can app platform".split())
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9]+", text.lower()) if len(t) > 2 and t not in _STOP]
+
+
+COMPANIES = [c for c in json.loads((ROOT / "data" / "yc_raw.json").read_text(encoding="utf-8")) if c.get("one_liner")]
+_tf = [Counter(_tokens(" ".join(str(c.get(k) or "") for k in ("name", "one_liner", "one_liner", "long_description", "tags", "industries")))) for c in COMPANIES]
+_df = Counter(t for tf in _tf for t in tf)
+_idf = {t: math.log(len(_tf) / n) for t, n in _df.items()}
+_vecs = []
+for tf in _tf:
+    v = {t: (1 + math.log(n)) * _idf[t] for t, n in tf.items()}
+    norm = math.sqrt(sum(x * x for x in v.values())) or 1
+    _vecs.append({t: x / norm for t, x in v.items()})
+
+
+def search(text: str, k: int = 25) -> list[dict]:
+    q = {t: (1 + math.log(n)) * _idf.get(t, 0) for t, n in Counter(_tokens(text)).items()}
+    scored = sorted(((sum(w * vec.get(t, 0) for t, w in q.items()), i) for i, vec in enumerate(_vecs)), reverse=True)[:k]
+    return [
+        {"name": COMPANIES[i]["name"], "batch": COMPANIES[i].get("batch"), "one_liner": COMPANIES[i]["one_liner"],
+         "status": COMPANIES[i].get("status"), "url": COMPANIES[i].get("url"), "logo": COMPANIES[i].get("small_logo_thumb_url")}
+        for s, i in scored if s > 0
+    ]
+
+
+# ---------- Grok ----------
+async def grok_json(system: str, user: str, model: str = MODEL) -> dict:
+    async with httpx.AsyncClient(timeout=90) as c:
+        r = await c.post("https://api.x.ai/v1/chat/completions", headers={"Authorization": f"Bearer {XAI_KEY}"}, json={
+            "model": model, "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+        r.raise_for_status()
+        return json.loads(r.json()["choices"][0]["message"]["content"])
+
+
+LIVE_PROMPT = f"""You are a Y Combinator partner silently scoring a 10-minute interview from its transcript so far.
+Return JSON: {{"idea": one-sentence restatement of what the startup does (or null if not said yet),
+"scores": {{criterion: {{"score": 1-5 or null if no evidence yet, "evidence": exact short quote from the founder or null, "note": max 12 words}}}} for criteria {CRITERIA},
+"similar": up to 5 of the CANDIDATES that are genuinely closest to the idea, as [{{"name": exact candidate name, "why": max 15 words}}]}}.
+Score harshly like YC: vague answers score low. Only quote words the founder actually said. Never use em dashes."""
+
+REPORT_PROMPT = f"""You are a Y Combinator partner writing the post-interview verdict for the founder.
+Return JSON: {{"verdict": "likely invite" | "borderline" | "not yet", "headline": one blunt sentence,
+"scores": {{criterion: {{"score": 1-5, "evidence": exact founder quote or null, "note": one sentence}}}} for {CRITERIA},
+"improvements": exactly 3 items [{{"title": short imperative, "detail": 2 sentences, concrete and actionable, "inspired_by": name of a SIMILAR company whose approach illustrates it, or null}}],
+"one_liner": a sharper YC-style one-liner for this startup (max 12 words),
+"next_question": the hardest question a real partner would still ask}}.
+Base everything on the transcript and the similar funded companies. Be specific, not generic. Never use em dashes."""
+
+
+# ---------- interview state ----------
+class Iv(BaseModel):
+    id: str
+    session_id: str | None = None
+    join_url: str | None = None
+    status: str = "waiting"  # waiting | live | scoring | done | failed
+    transcript: list[dict] = []
+    idea: str | None = None
+    similar: list[dict] = []
+    scores: dict = {}
+    report: dict | None = None
+    error: str | None = None
+
+
+IVS: dict[str, Iv] = {}
+_changed: dict[str, asyncio.Condition] = {}
+
+
+async def publish(iv: Iv):
+    cond = _changed.setdefault(iv.id, asyncio.Condition())
+    async with cond:
+        cond.notify_all()
+
+
+def _transcript_text(iv: Iv) -> str:
+    return "\n".join(f"{'FOUNDER' if m['role'] == 'end_user' else 'PARTNER'}: {m['text']}" for m in iv.transcript if m["role"] in ("agent", "end_user"))
+
+
+def _candidates(iv: Iv) -> list[dict]:
+    founder = " ".join(m["text"] for m in iv.transcript if m["role"] == "end_user")
+    return search(f"{iv.idea or ''} {iv.idea or ''} {founder}")
+
+
+def _pick(cands: list[dict], picks: list[dict]) -> list[dict]:
+    by = {c["name"].lower(): c for c in cands}
+    return [{**by[p["name"].lower()], "why": p.get("why")} for p in picks or [] if p.get("name", "").lower() in by][:5]
+
+
+async def analyze(iv: Iv):
+    if not any(m["role"] == "end_user" for m in iv.transcript):
+        return
+    cands = _candidates(iv)
+    out = await grok_json(LIVE_PROMPT, f"TRANSCRIPT:\n{_transcript_text(iv)}\n\nCANDIDATES:\n{json.dumps([{k: c[k] for k in ('name', 'batch', 'one_liner')} for c in cands])}")
+    iv.idea = out.get("idea") or iv.idea
+    iv.scores = out.get("scores") or iv.scores
+    iv.similar = _pick(cands, out.get("similar")) or iv.similar
+    await publish(iv)
+
+
+async def finish(iv: Iv):
+    iv.status = "scoring"
+    await publish(iv)
+    try:
+        await analyze(iv)
+        iv.report = await grok_json(REPORT_PROMPT, f"TRANSCRIPT:\n{_transcript_text(iv)}\n\nSIMILAR FUNDED COMPANIES:\n{json.dumps(iv.similar)}", REPORT_MODEL)
+        iv.status = "done"
+        (REPORTS / f"{iv.id}.json").write_text(iv.model_dump_json(), encoding="utf-8")
+    except Exception as e:  # keep the transcript visible even if scoring fails
+        iv.status, iv.error = "failed", f"report failed: {e}"
+    await publish(iv)
+
+
+async def poll_mazed(iv: Iv):
+    """Mirror the Mazed session transcript; re-score when the founder says something new."""
+    scored_upto = 0
+    async with httpx.AsyncClient(timeout=20, headers={"Authorization": f"Bearer {MAZED_KEY}"}) as c:
+        while iv.status in ("waiting", "live"):
+            await asyncio.sleep(3)
+            try:
+                s = (await c.get(f"{MAZED}/sessions/{iv.session_id}")).json()
+            except Exception:
+                continue
+            if s.get("transcript") and len(s["transcript"]) != len(iv.transcript):
+                iv.transcript, iv.status = s["transcript"], "live"
+                await publish(iv)
+            founder_lines = sum(m["role"] == "end_user" for m in iv.transcript)
+            if founder_lines > scored_upto:
+                scored_upto = founder_lines
+                try:
+                    await analyze(iv)
+                except Exception as e:
+                    iv.error = f"live scoring: {e}"
+            if s.get("status") in ("completed", "failed", "abandoned"):
+                break
+    if iv.status in ("waiting", "live"):
+        await finish(iv)
+
+
+# ---------- API ----------
+app = FastAPI(title="Batchready")
+
+
+@app.get("/api/healthz")
+def healthz():
+    return {"ok": True, "companies": len(COMPANIES), "mazed": bool(MAZED_KEY and MAZED_AGENT)}
+
+
+@app.get("/api/search")
+def api_search(q: str, k: int = 5):
+    return search(q, k)
+
+
+class StartBody(BaseModel):
+    meeting_url: str | None = None
+    manual: bool = False  # typed transcript, no Mazed call (testing / fallback)
+
+
+@app.post("/api/interviews")
+async def start(body: StartBody):
+    iv = Iv(id=uuid.uuid4().hex[:10])
+    if not body.manual:
+        if not (MAZED_KEY and MAZED_AGENT):
+            raise HTTPException(503, "MAZED_API_KEY / MAZED_AGENT_ID not set; use manual mode")
+        payload = {"agent_id": MAZED_AGENT, **({"meeting_url": body.meeting_url} if body.meeting_url else {})}
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.post(f"{MAZED}/sessions", headers={"Authorization": f"Bearer {MAZED_KEY}"}, json=payload)
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Mazed: {r.text[:300]}")
+        s = r.json()
+        iv.session_id, iv.join_url = s["id"], s.get("join_url")
+        asyncio.create_task(poll_mazed(iv))
+    IVS[iv.id] = iv
+    return iv
+
+
+def _get(iv_id: str) -> Iv:
+    if iv_id in IVS:
+        return IVS[iv_id]
+    f = REPORTS / f"{re.sub(r'[^a-f0-9]', '', iv_id)}.json"
+    if f.exists():
+        return Iv.model_validate_json(f.read_text(encoding="utf-8"))
+    raise HTTPException(404, "no such interview")
+
+
+@app.get("/api/interviews/{iv_id}")
+def get_iv(iv_id: str):
+    return _get(iv_id)
+
+
+@app.get("/api/interviews/{iv_id}/events")
+async def events(iv_id: str):
+    iv = _get(iv_id)
+    cond = _changed.setdefault(iv.id, asyncio.Condition())
+
+    async def gen():
+        yield f"data: {iv.model_dump_json()}\n\n"
+        while iv.status not in ("done", "failed"):
+            async with cond:
+                try:
+                    await asyncio.wait_for(cond.wait(), 15)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+            yield f"data: {iv.model_dump_json()}\n\n"
+        yield f"data: {iv.model_dump_json()}\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+class Say(BaseModel):
+    role: str = "end_user"
+    text: str
+
+
+@app.post("/api/interviews/{iv_id}/say")
+async def say(iv_id: str, body: Say):
+    """Manual mode: append a transcript line and re-score."""
+    iv = _get(iv_id)
+    iv.transcript.append({"role": body.role, "text": body.text})
+    iv.status = "live"
+    await publish(iv)
+    if body.role == "end_user":
+        await analyze(iv)
+    return iv
+
+
+@app.post("/api/interviews/{iv_id}/end")
+async def end(iv_id: str):
+    iv = _get(iv_id)
+    if iv.session_id:
+        async with httpx.AsyncClient(timeout=20) as c:
+            await c.post(f"{MAZED}/sessions/{iv.session_id}/end", headers={"Authorization": f"Bearer {MAZED_KEY}"})
+    if iv.status not in ("scoring", "done"):
+        asyncio.create_task(finish(iv))
+    return {"ok": True}
+
+
+dist = ROOT / "frontend" / "dist"
+if dist.exists():
+    app.mount("/", StaticFiles(directory=dist, html=True), name="web")
