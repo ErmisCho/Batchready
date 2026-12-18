@@ -701,7 +701,7 @@ function App() {
             </div>
           </div>
         )}
-        <AgentsBar agents={interview.agents} />
+        <AgentsBar agents={interview.agents} provider={interview.provider} />
         <div className="live-container">
           <div className="call-panel">
             <div className="call-frame" style={{ position: 'relative' }}>

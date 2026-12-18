@@ -20,7 +20,7 @@ function timeAgo(at: number): string {
   return `${min}m ago`;
 }
 
-export default function AgentsBar({ agents }: { agents: Record<string, { status: 'idle' | 'working' | 'done' | 'failed'; detail: string; at: number }> | undefined }) {
+export default function AgentsBar({ agents, provider }: { provider?: string; agents: Record<string, { status: 'idle' | 'working' | 'done' | 'failed'; detail: string; at: number }> | undefined }) {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -64,7 +64,7 @@ export default function AgentsBar({ agents }: { agents: Record<string, { status:
               <div className="agent-content">
                 <div className="agent-label">
                   {meta.label}
-                  <span className="agent-subtitle">{meta.subtitle}</span>
+                  <span className="agent-subtitle">{key === 'partner' && provider === 'tavus' ? 'Tavus avatar, Grok brain' : key === 'partner' && provider === 'manual' ? 'Grok' : meta.subtitle}</span>
                 </div>
                 <div className="agent-detail">{info.detail}</div>
                 {info.ago && <div className="agent-time">{info.ago}</div>}

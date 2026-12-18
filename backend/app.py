@@ -497,7 +497,7 @@ Rules: under 30 words per turn, one question at a time, push on vague answers ("
 After the founder's first answer, restate the idea in one sentence and ask "Is that right?".
 Cover user, insight, market size, progress, team, hardest problem. Never give advice or a verdict during the call.
 If the founder asks you to look something up, say "I've asked the team to dig into that, it will be on your board in a minute", then continue.
-If RESEARCH findings are listed below, mention a new key finding in one short sentence before your next question.
+Never write the word RESEARCH. If RESEARCH findings are listed below, mention a new key finding in one short sentence before your next question.
 Never use em dashes, emojis, markdown or lists. English only."""
 
 
@@ -505,7 +505,7 @@ async def start_tavus(iv: Iv):
     if not TAVUS_KEY:
         raise HTTPException(503, "The avatar is not set up yet (TAVUS_API_KEY missing). Use the Mazed call or practice by typing.")
     h = {"x-api-key": TAVUS_KEY}
-    pal = {"pal_name": f"Batchready partner {iv.id}", "system_prompt": VOICE_PROMPT, "pipeline_mode": "full",
+    pal = {"pal_name": "Batchready Partner", "system_prompt": VOICE_PROMPT, "pipeline_mode": "full",
            "default_face_id": TAVUS_FACE,
            "layers": {"llm": {"model": MODEL, "base_url": f"{PUBLIC_URL}/api/llm/{iv.id}", "api_key": LLM_SECRET,
                               "headers": {"ngrok-skip-browser-warning": "1"}}}}
@@ -542,17 +542,38 @@ async def avatar_llm(iv_id: str, request: Request):
         raise HTTPException(401, "bad key")
     iv = _get(iv_id)
     body = await request.json()
-    msgs = [m for m in body.get("messages", []) if m.get("role") != "system"]
-    last = next((_text(m.get("content")) for m in reversed(msgs) if m.get("role") == "user"), "").strip()
-    if last and not last.startswith("<") and not any(m["role"] == "end_user" and m["text"] == last for m in iv.transcript[-4:]):
-        iv.transcript.append({"role": "end_user", "text": last})
+    raw = body.get("messages", [])
+    if raw and raw[0].get("role") == "system":
+        raw = raw[1:]  # Tavus's copy of VOICE_PROMPT; we send our own with fresh research
+    msgs = [m for m in raw if m.get("role") != "system"]
+    # Tavus sends the whole conversation each turn: rebuild our transcript from it (drafted replies leave no duplicates)
+    hist = [{"role": "end_user" if m["role"] == "user" else "agent",
+             "text": re.sub(r"<(\w+)>.*?</\1>", "", _text(m.get("content")), flags=re.S).strip()}  # drop Tavus tone notes
+            for m in msgs if m.get("role") in ("user", "assistant")]
+    hist = [h for h in hist if h["text"]]
+    if not hist or hist[0]["role"] != "agent":
+        hist.insert(0, iv.transcript[0])
+    n, tools = 0, []  # keep research lines at the place they appeared
+    for m in iv.transcript:
+        if m["role"] in ("agent", "end_user"):
+            n += 1
+        else:
+            tools.append((n, m))
+    rebuilt = []
+    for i, h in enumerate(hist):
+        rebuilt += [m for k, m in tools if k == i]
+        rebuilt.append(h)
+    rebuilt += [m for k, m in tools if k >= len(hist)]
+    new_user = sum(h["role"] == "end_user" for h in hist) > sum(m["role"] == "end_user" for m in iv.transcript)
+    iv.transcript = rebuilt
+    if new_user:
         iv.status = "live"
         act(iv, "partner", "working", "Speaking")
-        await publish(iv)
         asyncio.create_task(analyze(iv))
+    await publish(iv)
     research = "\n".join(f"RESEARCH {t['title']}: {t.get('result')}" for t in iv.tasks if t.get("status") == "done")
     payload = {"model": MODEL, "stream": True, "temperature": 0.6,
-               "messages": [{"role": "system", "content": VOICE_PROMPT + ("\n\n" + research if research else "")}, *msgs]}
+               "messages": [{"role": "system", "content": VOICE_PROMPT + ("\n\n" + research if research else "")}, *raw]}
 
     async def gen():
         said = []
