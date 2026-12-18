@@ -170,11 +170,12 @@ function App() {
     }
   };
 
-  const startInterview = async (manual: boolean, previousId?: string) => {
+  const startInterview = async (manual: boolean, previousId?: string, avatar = localStorage.getItem('batchready.avatar') === '1') => {
     setIsLoading(true);
     setError('');
     try {
-      const body: any = { manual };
+      const body: any = { manual, avatar: avatar && !manual };
+      localStorage.setItem('batchready.avatar', avatar && !manual ? '1' : '0');
       if (previousId) body.previous_id = previousId;
       if (meetingUrl.trim()) body.meeting_url = meetingUrl.trim();
       const data: Interview = await api('/interviews', {
@@ -487,8 +488,11 @@ function App() {
             <div>Get a partner-grade verdict</div>
           </div>
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-            <button onClick={() => startInterview(false)} disabled={isLoading} className="start-btn">
-              {isLoading ? 'Starting...' : 'Start Live Interview'}
+            <button onClick={() => startInterview(false, undefined, true)} disabled={isLoading} className="start-btn">
+              {isLoading ? 'Starting...' : 'Face-to-face interview'}
+            </button>
+            <button onClick={() => startInterview(false, undefined, false)} disabled={isLoading} className="manual-btn">
+              Voice call (Mazed)
             </button>
             <button onClick={() => startInterview(true)} disabled={isLoading} className="manual-btn">
               Practice by typing
@@ -682,7 +686,7 @@ function App() {
           <div className="step-strip">
             <div className={`step ${!interview.transcript.some(t => t.role === 'end_user' || t.role === 'agent') ? 'active' : ''}`}>
               <div className="step-number">1</div>
-              <div>Click <strong>Start call</strong> in the video window</div>
+              <div>Click <strong>Start call</strong> or <strong>Join</strong> in the video window and allow your camera</div>
             </div>
             <div className="step">
               <div className="step-number">2</div>
@@ -833,7 +837,7 @@ function App() {
             )}
 
             {interview.error && <div style={{ color: '#ef4444', padding: '1rem', background: '#450a0a', borderRadius: '8px' }}>{interview.error}</div>}
-            {interview.status === 'waiting' && <div className="status-waiting">Click <b>Start call</b> in the video window, then pitch. Scores appear after your first answer.</div>}
+            {interview.status === 'waiting' && <div className="status-waiting">Click <b>Start call</b> or <b>Join</b> in the video window, then pitch. Scores appear after your first answer.</div>}
           </div>
         </div>
         <footer>Not affiliated with Y Combinator.</footer>

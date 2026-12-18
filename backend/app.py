@@ -1,5 +1,6 @@
 """Batchready backend: mock YC interview over a Mazed video call, scored by Grok."""
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -11,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -28,6 +29,11 @@ MAZED_AGENT = os.getenv("MAZED_AGENT_ID", "")
 MODEL = os.getenv("GROK_MODEL", "grok-4.20-0309-non-reasoning")
 REPORT_MODEL = os.getenv("GROK_REPORT_MODEL", "grok-4.7")
 MAZED = "https://api.mazed.ai/v1"
+TAVUS = "https://tavusapi.com/v2"
+TAVUS_KEY = os.getenv("TAVUS_API_KEY", "")
+TAVUS_FACE = os.getenv("TAVUS_FACE_ID", "r4b03c679d42")  # stock face; override in .env
+PUBLIC_URL = os.getenv("PUBLIC_URL", "https://capital-rhyme-manmade.ngrok-free.dev")
+LLM_SECRET = hashlib.sha256(XAI_KEY.encode()).hexdigest()[:32]  # Tavus calls our /api/llm with this key
 REPORTS = ROOT / "data" / "reports"
 REPORTS.mkdir(parents=True, exist_ok=True)
 (ROOT / "logs").mkdir(exist_ok=True)
@@ -95,6 +101,7 @@ Base everything on the transcript and the similar funded companies. Be specific,
 class Iv(BaseModel):
     id: str
     session_id: str | None = None
+    provider: str = "mazed"  # mazed | tavus (realistic avatar) | manual
     join_url: str | None = None
     status: str = "waiting"  # waiting | live | scoring | done | failed
     transcript: list[dict] = []
@@ -282,6 +289,7 @@ class StartBody(BaseModel):
     meeting_url: str | None = None
     previous_id: str | None = None  # "interview again": compare with this earlier attempt
     manual: bool = False  # typed transcript, no Mazed call (testing / fallback)
+    avatar: bool = False  # realistic Tavus avatar; Grok (via /api/llm) is its brain
 
 
 @app.post("/api/interviews")
@@ -296,7 +304,9 @@ async def start(body: StartBody):
                            "scores": {k: (v or {}).get("score") for k, v in (r.get("scores") or prev.scores).items()}}
         except HTTPException:
             pass  # unknown earlier attempt: start fresh
-    if not body.manual:
+    if body.avatar:
+        await start_tavus(iv)
+    elif not body.manual:
         if not (MAZED_KEY and MAZED_AGENT):
             raise HTTPException(503, "MAZED_API_KEY / MAZED_AGENT_ID not set; use manual mode")
         payload = {"agent_id": MAZED_AGENT, **({"meeting_url": body.meeting_url} if body.meeting_url else {})}
@@ -314,6 +324,7 @@ async def start(body: StartBody):
         act(iv, "partner", "idle", "Waiting for you to click Start call")
         asyncio.create_task(poll_mazed(iv))
     else:
+        iv.provider = "manual"
         act(iv, "partner", "idle", "Waiting for your answer")
         iv.transcript.append({"role": "agent", "text": "Hi, I'm your partner for today. You have ten minutes. What are you working on?"})
     IVS[iv.id] = iv
@@ -463,7 +474,13 @@ async def frame(iv_id: str, body: Frame):
 @app.post("/api/interviews/{iv_id}/end")
 async def end(iv_id: str):
     iv = _get(iv_id)
-    if iv.session_id:
+    if iv.provider == "tavus":
+        try:
+            async with httpx.AsyncClient(timeout=20) as c:
+                await c.post(f"{TAVUS}/conversations/{iv.session_id}/end", headers={"x-api-key": TAVUS_KEY})
+        except Exception:
+            log.warning("tavus end failed for %s", iv.id, exc_info=True)
+    elif iv.session_id:
         try:
             async with httpx.AsyncClient(timeout=20) as c:
                 await c.post(f"{MAZED}/sessions/{iv.session_id}/end", headers={"Authorization": f"Bearer {MAZED_KEY}"})
@@ -472,6 +489,95 @@ async def end(iv_id: str):
     if iv.status not in ("scoring", "done"):
         asyncio.create_task(finish(iv))
     return {"ok": True}
+
+
+# ---------- Realistic avatar (Tavus): face, voice and listening by Tavus, brain by Grok ----------
+VOICE_PROMPT = """You are a Y Combinator partner running a 10-minute mock interview on a live video call. You speak out loud, so talk naturally.
+Rules: under 30 words per turn, one question at a time, push on vague answers ("give me a number", "who exactly?").
+After the founder's first answer, restate the idea in one sentence and ask "Is that right?".
+Cover user, insight, market size, progress, team, hardest problem. Never give advice or a verdict during the call.
+If the founder asks you to look something up, say "I've asked the team to dig into that, it will be on your board in a minute", then continue.
+If RESEARCH findings are listed below, mention a new key finding in one short sentence before your next question.
+Never use em dashes, emojis, markdown or lists. English only."""
+
+
+async def start_tavus(iv: Iv):
+    if not TAVUS_KEY:
+        raise HTTPException(503, "The avatar is not set up yet (TAVUS_API_KEY missing). Use the Mazed call or practice by typing.")
+    h = {"x-api-key": TAVUS_KEY}
+    pal = {"pal_name": f"Batchready partner {iv.id}", "system_prompt": VOICE_PROMPT, "pipeline_mode": "full",
+           "default_face_id": TAVUS_FACE,
+           "layers": {"llm": {"model": MODEL, "base_url": f"{PUBLIC_URL}/api/llm/{iv.id}", "api_key": LLM_SECRET,
+                              "headers": {"ngrok-skip-browser-warning": "1"}}}}
+    async with httpx.AsyncClient(timeout=30, headers=h) as c:
+        r = await c.post(f"{TAVUS}/pals", json=pal)
+        if r.status_code < 400:
+            r = await c.post(f"{TAVUS}/conversations", json={
+                "pal_id": r.json()["pal_id"], "conversation_name": f"Batchready {iv.id}",
+                "custom_greeting": "Hi, I'm your partner for today. You have ten minutes. What are you working on?",
+                "properties": {"max_call_duration": 900, "participant_left_timeout": 30, "languages": ["en"]}})
+    if r.status_code >= 400:
+        log.error("tavus start failed %s: %s", r.status_code, r.text[:500])
+        try:
+            msg = r.json().get("error") or r.json().get("message")
+        except Exception:
+            msg = f"status {r.status_code}"
+        raise HTTPException(502, f"Could not start the avatar call: {msg}. Try the Mazed call or practice by typing.")
+    s = r.json()
+    iv.provider, iv.session_id, iv.join_url = "tavus", s["conversation_id"], s.get("conversation_url") or s.get("room_url")
+    iv.transcript.append({"role": "agent", "text": "Hi, I'm your partner for today. You have ten minutes. What are you working on?"})
+    act(iv, "partner", "idle", "Waiting for you to join the call")
+
+
+def _text(content) -> str:
+    if isinstance(content, list):  # OpenAI content parts
+        return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return content or ""
+
+
+@app.post("/api/llm/{iv_id}/chat/completions")
+async def avatar_llm(iv_id: str, request: Request):
+    """OpenAI-compatible streaming endpoint that Tavus calls for every avatar turn."""
+    if request.headers.get("authorization", "") != f"Bearer {LLM_SECRET}":
+        raise HTTPException(401, "bad key")
+    iv = _get(iv_id)
+    body = await request.json()
+    msgs = [m for m in body.get("messages", []) if m.get("role") != "system"]
+    last = next((_text(m.get("content")) for m in reversed(msgs) if m.get("role") == "user"), "").strip()
+    if last and not last.startswith("<") and not any(m["role"] == "end_user" and m["text"] == last for m in iv.transcript[-4:]):
+        iv.transcript.append({"role": "end_user", "text": last})
+        iv.status = "live"
+        act(iv, "partner", "working", "Speaking")
+        await publish(iv)
+        asyncio.create_task(analyze(iv))
+    research = "\n".join(f"RESEARCH {t['title']}: {t.get('result')}" for t in iv.tasks if t.get("status") == "done")
+    payload = {"model": MODEL, "stream": True, "temperature": 0.6,
+               "messages": [{"role": "system", "content": VOICE_PROMPT + ("\n\n" + research if research else "")}, *msgs]}
+
+    async def gen():
+        said = []
+        try:
+            async with httpx.AsyncClient(timeout=60) as c:
+                async with c.stream("POST", "https://api.x.ai/v1/chat/completions", json=payload,
+                                    headers={"Authorization": f"Bearer {XAI_KEY}"}) as r:
+                    async for line in r.aiter_lines():
+                        if not line:
+                            continue
+                        if line.startswith("data: ") and line != "data: [DONE]":
+                            try:
+                                said.append(json.loads(line[6:])["choices"][0]["delta"].get("content") or "")
+                            except Exception:
+                                pass
+                        yield line + "\n\n"
+        except Exception:
+            log.exception("avatar llm failed for %s", iv.id)
+        text = "".join(said).strip()
+        if text:
+            iv.transcript.append({"role": "agent", "text": text})
+            act(iv, "partner", "idle", "Listening to you")
+            await publish(iv)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
 
 
 dist = ROOT / "frontend" / "dist"
