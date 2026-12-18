@@ -29,6 +29,15 @@ export type Report = {
   quality?: 'quick' | 'final';
 };
 
+export type Task = {
+  id: string;
+  title: string;
+  query: string;
+  status: 'running' | 'done' | 'failed';
+  result: string | null;
+  sources: string[];
+};
+
 export type Interview = {
   id: string;
   session_id: string | null;
@@ -41,4 +50,5 @@ export type Interview = {
   report: Report | null;
   error: string | null;
   seen?: string[];
+  tasks?: Task[];
 };

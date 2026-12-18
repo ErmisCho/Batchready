@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { FormEvent } from 'react';
 import './App.css';
-import type { Interview, Score, Company } from './types';
+import type { Interview, Score, Company, Task } from './types';
 
 const API_BASE = '/api';
 
@@ -221,14 +221,20 @@ function App() {
     const s = scoreData || { score: null, evidence: null, note: null };
     const percent = s.score ? (s.score / 5) * 100 : 0;
     const color = s.score && s.score >= 4 ? 'var(--success)' : s.score && s.score >= 3 ? 'var(--warning)' : 'var(--yc-orange)';
+    const displayScore = s.score ?? 'listening...';
+    const showBar = s.score !== null;
     return (
       <div key={key} className="score-card">
         <div className="score-header">
           <span style={{ textTransform: 'capitalize' }}>{key}</span>
-          <span style={{ fontWeight: 600, color }}>{s.score ?? '—'}</span>
+          <span style={{ fontWeight: 600, color }}>{displayScore}</span>
         </div>
         <div className="score-bar">
-          <div className="score-fill" style={{ width: `${percent}%`, background: color }} />
+          {showBar ? (
+            <div className="score-fill" style={{ width: `${percent}%`, background: color }} />
+          ) : (
+            <div style={{ height: '100%', background: 'var(--border)', opacity: 0.4 }} />
+          )}
         </div>
         {s.note && <p style={{ marginTop: '0.75rem', fontSize: '0.9rem', color: 'var(--text-muted)' }}>{s.note}</p>}
       </div>
@@ -247,6 +253,81 @@ function App() {
     </a>
   );
 
+  const renderTask = (task: Task, isReport = false) => {
+    const isRunning = task.status === 'running';
+    const isFailed = task.status === 'failed';
+    const resultLines = task.result ? task.result.split('\n') : [];
+
+    const renderResultLine = (line: string, idx: number) => {
+      let processed = line.trim();
+      if (!processed) return null;
+
+      // Strip [[1]] style markers
+      processed = processed.replace(/\[\[(\d+)\]\]/g, '<sup>$1</sup>');
+
+      // Convert markdown links [text](url)
+      processed = processed.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+
+      if (processed.startsWith('- ')) {
+        return (
+          <li key={idx} dangerouslySetInnerHTML={{ __html: processed.slice(2) }} />
+        );
+      }
+      return (
+        <div key={idx} dangerouslySetInnerHTML={{ __html: processed }} />
+      );
+    };
+
+    return (
+      <div key={task.id} className={`task-card ${isRunning ? 'running' : ''} ${isFailed ? 'failed' : ''}`}>
+        <div className="task-header">
+          <div style={{ fontWeight: 600 }}>{task.title}</div>
+          {isRunning && <span className="spinner">⟳</span>}
+          {isRunning && <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginLeft: '0.5rem' }}>researching...</span>}
+        </div>
+        {task.query && !isReport && (
+          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.25rem', fontStyle: 'italic' }}>
+            {task.query}
+          </div>
+        )}
+        {resultLines.length > 0 && (
+          <div className="task-result" style={{ marginTop: '1rem' }}>
+            <ul style={{ paddingLeft: '1.25rem', margin: '0.5rem 0' }}>
+              {resultLines.map((line, idx) => renderResultLine(line, idx))}
+            </ul>
+          </div>
+        )}
+        {task.sources && task.sources.length > 0 && (
+          <div className="task-sources" style={{ marginTop: '1rem', fontSize: '0.8rem' }}>
+            <div style={{ color: 'var(--text-muted)', marginBottom: '0.25rem' }}>Sources</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+              {task.sources.map((src, idx) => {
+                try {
+                  const url = new URL(src.startsWith('http') ? src : 'https://' + src);
+                  const host = url.hostname.replace('www.', '');
+                  return (
+                    <a
+                      key={idx}
+                      href={src}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ color: 'var(--yc-orange)', textDecoration: 'none', fontSize: '0.8rem' }}
+                    >
+                      {host}
+                    </a>
+                  );
+                } catch {
+                  return <span key={idx}>{src}</span>;
+                }
+              })}
+            </div>
+          </div>
+        )}
+        {isFailed && <div style={{ color: '#ef4444', fontSize: '0.85rem', marginTop: '0.5rem' }}>Failed</div>}
+      </div>
+    );
+  };
+
   if (isHome) {
     return (
       <div className="app home">
@@ -255,6 +336,11 @@ function App() {
           <p style={{ fontSize: '1.35rem', maxWidth: '32ch', color: 'var(--text-muted)', margin: '1rem auto 2rem' }}>
             Pitch live or type your answers. Get real-time scores, YC comps, and a full partner report.
           </p>
+          <div style={{ display: 'flex', gap: '2.5rem', justifyContent: 'center', maxWidth: '620px', margin: '2rem auto', fontSize: '1.1rem', color: 'var(--text-muted)' }}>
+            <div>Pitch on a live video call</div>
+            <div>Scored against 6,260 funded YC startups</div>
+            <div>Get a partner-grade verdict</div>
+          </div>
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
             <button onClick={() => startInterview(false)} disabled={isLoading} className="start-btn">
               {isLoading ? 'Starting...' : 'Start Live Interview'}
@@ -379,13 +465,36 @@ function App() {
           </div>
         </div>
 
+          {!isManual && (
+            <div className="step-strip">
+              <div className={`step ${!interview.transcript.some(t => t.role === 'end_user' || t.role === 'agent') ? 'active' : ''}`}>
+                <div className="step-number">1</div>
+                <div>Click <strong>Start call</strong> in the video window</div>
+              </div>
+              <div className="step">
+                <div className="step-number">2</div>
+                <div>Pitch like it&apos;s the real YC interview</div>
+              </div>
+              <div className="step">
+                <div className="step-number">3</div>
+                <div>End interview for your verdict</div>
+              </div>
+              <div className="step" style={{ opacity: 0.6, fontSize: '0.95rem' }}>
+                Tip: ask the partner to look something up, like your competitors.
+              </div>
+            </div>
+          )}
         <div className="live-container">
           <div className="call-panel">
             <div className="call-frame" style={{ position: 'relative' }}>
               {interview.join_url ? (
                 <>
-                  <iframe src={interview.join_url} allow="camera; microphone; autoplay; display-capture" style={{ width: '100%', height: '100%', border: 'none' }} />
-                  <a href={interview.join_url} target="_blank" style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'rgba(0,0,0,0.7)', color: 'white', padding: '0.5rem 1rem', borderRadius: '6px', fontSize: '0.9rem' }}>
+                  <iframe 
+                    src={interview.join_url} 
+                    allow="camera; microphone; autoplay; display-capture" 
+                    style={{ width: '100%', height: '100%', border: 'none', minHeight: '420px' }} 
+                  />
+                  <a href={interview.join_url} target="_blank" style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'rgba(0,0,0,0.7)', color: 'white', padding: '0.5rem 1rem', borderRadius: '6px', fontSize: '0.9rem', zIndex: 10 }}>
                     Open in new tab
                   </a>
                 </>
@@ -394,14 +503,6 @@ function App() {
                   <div style={{ fontSize: '4rem' }}>💬</div>
                   <div>Manual practice mode</div>
                   <div style={{ maxWidth: '300px' }}>Type what the founder would say. The AI partner will respond live.</div>
-                </div>
-              )}
-              {(
-                <div style={{ display: cameraActive ? 'block' : 'none', position: 'absolute', bottom: '1rem', left: '1rem', background: 'rgba(0,0,0,0.8)', padding: '0.5rem', borderRadius: '8px', border: '2px solid var(--yc-orange)' }}>
-                  <video ref={videoRef} style={{ width: '160px', borderRadius: '4px', display: 'block' }} muted playsInline />
-                  <button onClick={() => captureAndSendFrame(liveId!, true)} style={{ marginTop: '0.5rem', width: '100%', padding: '0.25rem', background: 'var(--yc-orange)', color: 'white', border: 'none', borderRadius: '4px', fontSize: '0.8rem' }}>
-                    Show this to partner
-                  </button>
                 </div>
               )}
             </div>
@@ -429,14 +530,19 @@ function App() {
             )}
 
             <div className="transcript">
-              {interview.transcript.map((entry, i) => (
-                <div key={i} className={`transcript-entry ${entry.role}`}>
-                  <div className="transcript-bubble">
-                    <strong style={{ textTransform: 'uppercase', fontSize: '0.75rem', opacity: 0.6 }}>{entry.role === 'end_user' ? 'Founder' : entry.role}</strong>
-                    <div>{entry.text}</div>
-                  </div>
-                </div>
-              ))}
+              {interview.transcript
+                .filter(entry => !['system', 'tool'].includes(entry.role))
+                .map((entry, i) => {
+                  const label = entry.role === 'agent' ? 'Partner' : entry.role === 'end_user' ? 'You' : entry.role;
+                  return (
+                    <div key={i} className={`transcript-entry ${entry.role}`}>
+                      <div className="transcript-bubble">
+                        <strong style={{ textTransform: 'uppercase', fontSize: '0.75rem', opacity: 0.6 }}>{label}</strong>
+                        <div>{entry.text}</div>
+                      </div>
+                    </div>
+                  );
+                })}
               <div ref={transcriptEndRef} />
             </div>
           </div>
@@ -446,6 +552,38 @@ function App() {
               <div className="idea-card">
                 <h3>Your idea, as heard</h3>
                 <p style={{ marginTop: '1rem', fontSize: '1.1rem', lineHeight: 1.5 }}>{interview.idea}</p>
+              </div>
+            )}
+
+            {(interview.seen && interview.seen.length > 0) || seenList.length > 0 && (
+              <div className="seen-panel">
+                <h3>What the partner saw</h3>
+                <div style={{ background: 'var(--card)', borderRadius: '8px', padding: '1rem', fontSize: '0.9rem', maxHeight: '200px', overflowY: 'auto' }}>
+                  {(seenList.length > 0 ? seenList : interview.seen || []).slice(0, 6).map((note, i) => (
+                    <div key={i} style={{ padding: '0.5rem 0', borderBottom: i < 5 ? '1px solid var(--border)' : 'none', color: 'var(--text-muted)' }}>
+                      {note}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {cameraActive && (
+              <div style={{ background: 'var(--card)', borderRadius: '12px', padding: '1rem', border: '1px solid var(--border)' }}>
+                <h3 style={{ marginBottom: '0.75rem' }}>Camera preview</h3>
+                <video ref={videoRef} style={{ width: '100%', borderRadius: '8px', display: 'block', maxHeight: '160px', objectFit: 'cover' }} muted playsInline />
+                <button onClick={() => captureAndSendFrame(liveId!, true)} style={{ marginTop: '0.75rem', width: '100%', padding: '0.5rem', background: 'var(--yc-orange)', color: 'white', border: 'none', borderRadius: '6px', fontSize: '0.9rem' }}>
+                  Show this to partner
+                </button>
+              </div>
+            )}
+
+            {interview.tasks && interview.tasks.length > 0 && (
+              <div className="tasks-panel">
+                <h3>Delegated to the team</h3>
+                <div className="task-list">
+                  {interview.tasks.slice().reverse().map(t => renderTask(t))}
+                </div>
               </div>
             )}
 
@@ -465,15 +603,11 @@ function App() {
               </div>
             )}
 
-            {(interview.seen && interview.seen.length > 0) || seenList.length > 0 && (
-              <div className="seen-panel">
-                <h3>What the partner saw</h3>
-                <div style={{ background: 'var(--card)', borderRadius: '8px', padding: '1rem', fontSize: '0.9rem', maxHeight: '200px', overflowY: 'auto' }}>
-                  {(seenList.length > 0 ? seenList : interview.seen || []).slice(0, 6).map((note, i) => (
-                    <div key={i} style={{ padding: '0.5rem 0', borderBottom: i < 5 ? '1px solid var(--border)' : 'none', color: 'var(--text-muted)' }}>
-                      {note}
-                    </div>
-                  ))}
+            {interview.tasks && interview.tasks.length > 0 && (
+              <div className="tasks-panel">
+                <h3>Research the team did during your interview</h3>
+                <div className="task-list">
+                  {interview.tasks.slice().reverse().map(t => renderTask(t, true))}
                 </div>
               </div>
             )}

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Batchready</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500;600&display=swap');
+        
+        :root {
+            --accent: #f26522;
+        }
+        
+        * {
+            box-sizing: border-box;
+        }
+        
+        body {
+            margin: 0;
+            padding: 0;
+            background: #111111;
+            color: #eeeeee;
+            font-family: 'Inter', system_ui, sans-serif;
+            overflow: hidden;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+        
+        .deck {
+            width: 1280px;
+            height: 720px;
+            background: #111111;
+            position: relative;
+            box-shadow: 0 0 60px rgba(0, 0, 0, 0.6);
+            overflow: hidden;
+            cursor: pointer;
+        }
+        
+        .slide {
+            position: absolute;
+            inset: 0;
+            padding: 60px 80px;
+            display: none;
+            flex-direction: column;
+            justify-content: space-between;
+            transition: opacity 0.4s ease;
+        }
+        
+        .slide.active {
+            display: flex;
+            opacity: 1;
+        }
+        
+        .slide h1 {
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 52px;
+            line-height: 1.05;
+            font-weight: 600;
+            margin: 0 0 24px 0;
+            color: white;
+        }
+        
+        .slide h2 {
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 38px;
+            line-height: 1.1;
+            font-weight: 600;
+            margin: 0 0 32px 0;
+            color: white;
+        }
+        
+        .slide p {
+            font-size: 26px;
+            line-height: 1.35;
+            margin: 0;
+            max-width: 920px;
+        }
+        
+        .hook {
+            font-size: 29px;
+            color: #cccccc;
+            margin-top: 16px;
+        }
+        
+        .accent {
+            color: var(--accent);
+        }
+        
+        .footer {
+            position: absolute;
+            bottom: 32px;
+            left: 80px;
+            right: 80px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 15px;
+            color: #666666;
+            border-top: 1px solid #222222;
+            padding-top: 22px;
+        }
+        
+        .slide-number {
+            font-size: 15px;
+            color: #444444;
+        }
+        
+        .demo {
+            font-size: 92px;
+            font-weight: 600;
+            font-family: 'Space Grotesk', sans-serif;
+            color: var(--accent);
+            margin: 120px 0 40px 0;
+            text-align: center;
+            line-height: 1;
+        }
+        
+        .demo-url {
+            font-size: 32px;
+            text-align: center;
+            color: #aaaaaa;
+            font-family: monospace;
+            background: #1a1a1a;
+            padding: 20px 40px;
+            border-radius: 12px;
+            margin: 0 auto;
+            display: inline-block;
+            max-width: 760px;
+        }
+        
+        .how-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 42px;
+            margin-top: 40px;
+        }
+        
+        .how-item {
+            background: #1a1a1a;
+            padding: 28px;
+            border-radius: 12px;
+        }
+        
+        .how-item h3 {
+            color: var(--accent);
+            font-size: 22px;
+            margin: 0 0 14px 0;
+        }
+        
+        .business-list {
+            font-size: 26px;
+            line-height: 1.5;
+            margin-top: 50px;
+        }
+        
+        .business-list li {
+            margin-bottom: 22px;
+        }
+        
+        .built {
+            font-size: 21px;
+            line-height: 1.4;
+            max-width: 620px;
+        }
+        
+        .nav-hint {
+            position: absolute;
+            bottom: 38px;
+            right: 80px;
+            font-size: 14px;
+            color: #444444;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        
+        .arrow {
+            font-size: 18px;
+        }
+    </style>
+</head>
+<body>
+    <div class="deck" id="deck">
+        <!-- Slide 1 -->
+        <div class="slide active" id="slide-1">
+            <div>
+                <h1>Batchready</h1>
+                <p style="font-size:42px; margin-bottom:12px;">Rehearse your YC interview with an AI partner</p>
+                <p class="hook">YC accepts about 1 to 2 percent. Founders get one 10 minute shot.</p>
+            </div>
+            <div class="footer">
+                <div>Not affiliated with Y Combinator.</div>
+                <div class="slide-number">01 / 05</div>
+            </div>
+            <div class="nav-hint">click or → <span class="arrow">→</span></div>
+        </div>
+
+        <!-- Slide 2 -->
+        <div class="slide" id="slide-2">
+            <div>
+                <h2>How it works</h2>
+                <div class="how-grid">
+                    <div class="how-item">
+                        <h3>1. Live video call</h3>
+                        <p style="font-size:21px; line-height:1.4;">Talk with a Mazed agent that asks real YC questions</p>
+                    </div>
+                    <div class="how-item">
+                        <h3>2. Transcript</h3>
+                        <p style="font-size:21px; line-height:1.4;">Real time transcription of your answers</p>
+                    </div>
+                    <div class="how-item">
+                        <h3>3. Grok scores live</h3>
+                        <p style="font-size:21px; line-height:1.4;">Evaluates 6 criteria with direct quotes as evidence</p>
+                    </div>
+                    <div class="how-item">
+                        <h3>4. Benchmark</h3>
+                        <p style="font-size:21px; line-height:1.4;">Compares you against 6,260 funded YC startups</p>
+                    </div>
+                </div>
+                <p style="margin-top:52px; font-size:26px;">Verdict + 3 concrete improvements</p>
+            </div>
+            <div class="footer">
+                <div>Not affiliated with Y Combinator.</div>
+                <div class="slide-number">02 / 05</div>
+            </div>
+        </div>
+
+        <!-- Slide 3 -->
+        <div class="slide" id="slide-3">
+            <div style="text-align:center; margin-top:80px;">
+                <div class="demo">LIVE DEMO</div>
+                <div class="demo-url">batchready.demo.link</div>
+                <p style="margin-top:120px; font-size:24px; color:#888;">Watch the AI interviewer in action</p>
+            </div>
+            <div class="footer">
+                <div>Not affiliated with Y Combinator.</div>
+                <div class="slide-number">03 / 05</div>
+            </div>
+        </div>
+
+        <!-- Slide 4 -->
+        <div class="slide" id="slide-4">
+            <div>
+                <h2>Business</h2>
+                <ul class="business-list">
+                    <li>Founders pay EUR 19 per interview</li>
+                    <li>Accelerators and university incubators license it to pre-screen applicants</li>
+                    <li>Launching first in Vienna with WU Ignite and INiTS</li>
+                </ul>
+            </div>
+            <div class="footer">
+                <div>Not affiliated with Y Combinator.</div>
+                <div class="slide-number">04 / 05</div>
+            </div>
+        </div>
+
+        <!-- Slide 5 -->
+        <div class="slide" id="slide-5">
+            <div>
+                <h2>Built today at the Grok Build Hackathon Vienna</h2>
+                <p class="built">with Mazed + Grok. Honest limit: we measure resemblance to funded companies, not acceptance probability.</p>
+                
+                <div style="margin-top:120px;">
+                    <p style="font-size:28px; color:#f26522;">Ready to get batchready?</p>
+                </div>
+            </div>
+            <div class="footer">
+                <div>Not affiliated with Y Combinator.</div>
+                <div class="slide-number">05 / 05</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const slides = document.querySelectorAll('.slide');
+        let current = 0;
+        const total = slides.length;
+        const deck = document.getElementById('deck');
+        
+        function showSlide(n) {
+            slides.forEach((slide, i) => {
+                slide.classList.toggle('active', i === n);
+            });
+            current = n;
+        }
+        
+        function next() {
+            let nextSlide = (current + 1) % total;
+            showSlide(nextSlide);
+        }
+        
+        function prev() {
+            let prevSlide = (current - 1 + total) % total;
+            showSlide(prevSlide);
+        }
+        
+        deck.addEventListener('click', (e) => {
+            if (e.target.tagName === 'A') return;
+            next();
+        });
+        
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowRight' || e.key === ' ') {
+                e.preventDefault();
+                next();
+            } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                prev();
+            } else if (e.key === 'Escape') {
+                showSlide(0);
+            }
+        });
+        
+        // Touch swipe support
+        let touchStartX = 0;
+        deck.addEventListener('touchstart', e => {
+            touchStartX = e.changedTouches[0].screenX;
+        });
+        
+        deck.addEventListener('touchend', e => {
+            const touchEndX = e.changedTouches[0].screenX;
+            if (touchEndX < touchStartX - 50) next();
+            if (touchEndX > touchStartX + 50) prev();
+        });
+        
+        // Keyboard hint disappears after first interaction
+        let interacted = false;
+        const hint = document.querySelector('.nav-hint');
+        deck.addEventListener('click', () => {
+            if (!interacted) {
+                interacted = true;
+                setTimeout(() => {
+                    if (hint) hint.style.opacity = '0';
+                }, 800);
+            }
+        });
+        
+        // Initialize
+        showSlide(0);
+        
+        // Progressive enhancement: pre-load fonts
+        console.log('%cBatchready slide deck ready. Use arrows or click to advance.', 'color:#f26522; font-size:12px');
+    </script>
+</body>
+</html>
